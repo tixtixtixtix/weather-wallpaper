@@ -1,28 +1,64 @@
 import AppKit
+import Combine
 import SwiftUI
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    private static let automaticTerminationReason = "Weather Wallpaper menu bar item active"
+
     let model = AppModel()
     let windowPresence = WindowPresenceController()
+    private var menuBarController: WeatherMenuBarController?
+    private var preferencesCancellable: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        ProcessInfo.processInfo.disableAutomaticTermination(Self.automaticTerminationReason)
         NSApp.setActivationPolicy(.regular)
+        windowPresence.setKeepInDock(model.showInDock)
+        windowPresence.openMainWindowHandler = { [weak self] in
+            guard let show = self?.model.showMainWindow else { return false }
+            show()
+            return true
+        }
+        preferencesCancellable = model.$preferences.sink { [weak self] preferences in
+            Task { @MainActor [weak self] in
+                self?.windowPresence.setKeepInDock(preferences.resolvedShowInDock)
+            }
+        }
         model.start()
+        let menuBar = WeatherMenuBarController(
+            model: model,
+            openSettings: { [weak self] in self?.openSettingsWindow() },
+            openMainWindow: { [weak self] in self?.windowPresence.openMainWindow() }
+        )
+        menuBar.start()
+        menuBarController = menuBar
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         // Desktop windows are "visible windows", so don't use `flag` to decide whether to reopen.
-        model.showMainWindow?()
-        if let window = sender.windows.first(where: { $0.canBecomeMain && $0.title == "Weather Wallpaper" }) {
-            window.makeKeyAndOrderFront(nil)
-        }
+        windowPresence.openMainWindow()
         return true
     }
 
-    func applicationWillTerminate(_ notification: Notification) { model.stop() }
+    func applicationWillTerminate(_ notification: Notification) {
+        preferencesCancellable?.cancel()
+        preferencesCancellable = nil
+        menuBarController?.stop()
+        menuBarController = nil
+        model.stop()
+        ProcessInfo.processInfo.enableAutomaticTermination(Self.automaticTerminationReason)
+    }
+
+    private func openSettingsWindow() {
+        if let showSettings = model.showSettingsWindow {
+            showSettings()
+            return
+        }
+        SettingsWindowCoordinator.shared.openSettings()
+    }
 }
 
 @main
@@ -43,7 +79,7 @@ private struct WeatherWallpaperModernApp: App {
     var body: some Scene {
         MainPreviewScene(delegate: delegate)
 
-        Window("Settings", id: SettingsWindow.id) {
+        Window("Weather Wallpaper Settings", id: SettingsWindow.id) {
             PreferencesView(model: delegate.model)
         }
         .windowToolbarStyle(.unified(showsTitle: false))
@@ -51,8 +87,6 @@ private struct WeatherWallpaperModernApp: App {
         .windowResizability(.contentMinSize)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
-
-        WeatherMenuBarScene(model: delegate.model)
     }
 }
 
@@ -62,14 +96,12 @@ private struct WeatherWallpaperLegacyApp: App {
     var body: some Scene {
         MainPreviewScene(delegate: delegate)
 
-        Window("Settings", id: SettingsWindow.id) {
+        Window("Weather Wallpaper Settings", id: SettingsWindow.id) {
             PreferencesView(model: delegate.model)
         }
         .windowToolbarStyle(.unified(showsTitle: false))
         .defaultSize(width: 720, height: 580)
         .windowResizability(.contentMinSize)
-
-        WeatherMenuBarScene(model: delegate.model)
     }
 }
 
@@ -88,19 +120,6 @@ private struct MainPreviewScene: Scene {
     }
 }
 
-private struct WeatherMenuBarScene: Scene {
-    let model: AppModel
-
-    var body: some Scene {
-        MenuBarExtra {
-            WeatherMenuView(model: model)
-        } label: {
-            WeatherMenuLabel(model: model)
-        }
-        .menuBarExtraStyle(.window)
-    }
-}
-
 private struct WallpaperCommands: Commands {
     @Environment(\.openWindow) private var openWindow
 
@@ -110,7 +129,7 @@ private struct WallpaperCommands: Commands {
                 .keyboardShortcut("0", modifiers: .command)
         }
         CommandGroup(replacing: .appSettings) {
-            Button("Settings…") { WindowPresenceController.showSettingsWindow(using: openWindow) }
+            Button("Settings…") { SettingsWindowCoordinator.shared.openSettings(using: openWindow) }
                 .keyboardShortcut(",", modifiers: .command)
         }
     }

@@ -20,7 +20,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var wallpaperActive = false
     @Published private(set) var displayCount = NSScreen.screens.count
     @Published private(set) var now = Date()
+    @Published private(set) var loginItemStatus: SMAppService.Status = SMAppService.mainApp.status
     @Published private(set) var loginEnabled = SMAppService.mainApp.status == .enabled
+    @Published private(set) var loginItemError: String?
     @Published var generalError: String?
     @Published var previewKind: WeatherKind? {
         didSet {
@@ -57,6 +59,15 @@ final class AppModel: ObservableObject {
     @Published var showsWidgetGuide = false { didSet { updatePolicy() } }
     var widgetRainAreas: [WidgetRainArea] { preferences.resolvedWidgetRainAreas }
     var notchHaze: NotchHazeConfiguration { (preferences.notchHaze ?? NotchHazeConfiguration()).sanitized }
+    var timeFormat: TimeFormatPreference { preferences.timeFormat ?? .system }
+    var openOnHover: Bool { preferences.resolvedOpenOnHover }
+    var hoverOpenDelay: Double { preferences.resolvedHoverOpenDelay }
+    var showInDock: Bool { preferences.resolvedShowInDock }
+
+    func setTimeFormat(_ format: TimeFormatPreference) {
+        preferences.timeFormat = format
+        save()
+    }
 
     func setNotchHaze(_ configuration: NotchHazeConfiguration) {
         preferences.notchHaze = configuration.sanitized
@@ -73,6 +84,7 @@ final class AppModel: ObservableObject {
     let previewEnvironment: SceneEnvironment
     let desktopEnvironment: SceneEnvironment
     var showMainWindow: (() -> Void)?
+    var showSettingsWindow: (() -> Void)?
     private let weatherClient = WeatherClient()
     private let logger = Logger(subsystem: "com.weatherwallpaper.mac", category: "App")
     private lazy var powerMonitor = PowerMonitor { [weak self] in self?.updatePolicy() }
@@ -257,16 +269,41 @@ final class AppModel: ObservableObject {
         updatePolicy()
     }
 
+    func setOpenOnHover(_ enabled: Bool) {
+        preferences.openOnHover = enabled
+        save()
+    }
+
+    func setHoverOpenDelay(_ delay: Double) {
+        preferences.hoverOpenDelay = HoverOpenDelay.clamped(delay)
+        save()
+    }
+
+    func setShowInDock(_ enabled: Bool) {
+        preferences.showInDock = enabled
+        save()
+    }
+
+    func refreshLoginItemStatus() {
+        let status = SMAppService.mainApp.status
+        loginItemStatus = status
+        loginEnabled = status == .enabled
+        if status == .enabled {
+            loginItemError = nil
+        }
+    }
+
     func setLoginEnabled(_ enabled: Bool) {
+        loginItemError = nil
         Task {
             do {
                 if enabled { try SMAppService.mainApp.register() }
                 else { try await SMAppService.mainApp.unregister() }
-                loginEnabled = SMAppService.mainApp.status == .enabled
-                if enabled && !loginEnabled {
-                    generalError = "Allow Weather Wallpaper in System Settings → General → Login Items."
-                }
-            } catch { generalError = "Couldn't update the login setting: \(error.localizedDescription)" }
+                refreshLoginItemStatus()
+            } catch {
+                refreshLoginItemStatus()
+                loginItemError = error.localizedDescription
+            }
         }
     }
 

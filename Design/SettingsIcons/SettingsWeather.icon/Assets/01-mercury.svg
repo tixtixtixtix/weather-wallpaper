@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="mercury" x1="0%" y1="32%" x2="0%" y2="82%">
+      <stop offset="0%" stop-color="#FFA14E"/>
+      <stop offset="100%" stop-color="#FF3B30"/>
+    </linearGradient>
+  </defs>
+  <g fill="url(#mercury)">
+    <rect x="454" y="366" width="80" height="318" rx="40"/>
+    <circle cx="494" cy="684" r="102"/>
+  </g>
+</svg>

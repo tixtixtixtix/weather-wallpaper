@@ -1,11 +1,16 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
+import WeatherCore
 
 struct PreferencesView: View {
     @ObservedObject var model: AppModel
+    @Environment(\.openWindow) private var openWindow
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var history = SettingsNavigationHistory(initial: .general)
-    @FocusState private var sidebarFocused: Bool
+    @State private var citySheetPresented = false
+    @State private var diagnosticsPresented = false
+    @FocusState private var isSidebarFocused: Bool
 
     private var sidebarSelection: Binding<SettingsPane?> {
         Binding(
@@ -17,12 +22,6 @@ struct PreferencesView: View {
         )
     }
 
-    private var selectedWidgetIndex: Int? {
-        guard let index = history.current.widgetIndex,
-              model.widgetRainAreas.indices.contains(index) else { return nil }
-        return index
-    }
-
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             sidebar
@@ -32,11 +31,26 @@ struct PreferencesView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .frame(minWidth: 660, idealWidth: 720, minHeight: 480, idealHeight: 580)
-        .background(SettingsWindowConfigurator())
+        .background(SettingsWindowBridge())
+        .sheet(isPresented: $citySheetPresented) {
+            CitySearchSheet { model.selectCity($0) }
+        }
+        .sheet(isPresented: $diagnosticsPresented) {
+            WeatherDiagnosticsView(model: model)
+        }
         .onAppear {
+            let action = openWindow
+            SettingsWindowCoordinator.shared.openWindowHandler = {
+                action(id: SettingsWindow.id)
+            }
             history.reconcile(widgetAreaCount: model.widgetRainAreas.count)
-            sidebarFocused = true
-            Task { @MainActor in sidebarFocused = true }
+            model.refreshLoginItemStatus()
+            focusSidebar()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
+            guard let window = notification.object as? NSWindow,
+                  SettingsWindowCoordinator.shared.isSettingsWindow(window) else { return }
+            model.refreshLoginItemStatus()
         }
         .onChange(of: model.widgetRainAreas.count) { _, newCount in
             history.reconcile(widgetAreaCount: newCount)
@@ -52,132 +66,50 @@ struct PreferencesView: View {
         }
     }
 
+    private func focusSidebar() {
+        isSidebarFocused = true
+        DispatchQueue.main.async {
+            isSidebarFocused = true
+        }
+    }
+
     // MARK: - Sidebar
 
     private var sidebar: some View {
         List(selection: sidebarSelection) {
             Section {
-                sidebarRow(.general, summary: generalSummary)
-                sidebarRow(.playback, summary: playbackSummary)
-                sidebarRow(.sky, summary: skySummary)
-                sidebarRow(.notchHaze, summary: notchHazeSummary)
+                SettingsSidebarRow(pane: .general).tag(SettingsPane.general)
+                SettingsSidebarRow(pane: .weather).tag(SettingsPane.weather)
+                SettingsSidebarRow(pane: .playback).tag(SettingsPane.playback)
+                SettingsSidebarRow(pane: .sky).tag(SettingsPane.sky)
+                SettingsSidebarRow(pane: .notchHaze).tag(SettingsPane.notchHaze)
             }
             Section("Widget Rain") {
                 if model.widgetRainAreas.isEmpty {
-                    sidebarRow(.widgetRain, summary: "No areas", tintOverride: .gray)
+                    SettingsSidebarRow(pane: .widgetRain, dimmed: true)
+                        .tag(SettingsPane.widgetRain)
                 } else {
                     ForEach(model.widgetRainAreas.indices, id: \.self) { index in
                         let enabled = model.widgetRainAreas[index].enabled
-                        sidebarRow(
-                            .widgetArea(index),
-                            summary: widgetSummary(at: index),
-                            tintOverride: enabled ? .cyan : .gray
-                        )
-                        .contextMenu {
-                            Button("Duplicate") { duplicateWidgetArea(at: index) }
-                                .disabled(model.widgetRainAreas.count >= WidgetRainArea.maximumCount)
-                            Divider()
-                            Button("Remove", role: .destructive) { removeWidgetArea(at: index) }
-                        }
+                        SettingsSidebarRow(pane: .widgetArea(index), dimmed: !enabled)
+                            .tag(SettingsPane.widgetArea(index))
+                            .contextMenu {
+                                Button("Duplicate") { duplicateWidgetArea(at: index) }
+                                    .disabled(model.widgetRainAreas.count >= WidgetRainArea.maximumCount)
+                                Divider()
+                                Button("Remove", role: .destructive) { removeWidgetArea(at: index) }
+                            }
                     }
                 }
+            }
+            Section {
+                SettingsSidebarRow(pane: .about).tag(SettingsPane.about)
             }
         }
         .listStyle(.sidebar)
-        .contentMargins(.top, 4, for: .scrollContent)
-        .focused($sidebarFocused)
-        .navigationSplitViewColumnWidth(min: 200, ideal: 218, max: 250)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            sidebarBottomBar
-        }
-    }
-
-    private func sidebarRow(_ pane: SettingsPane, summary: String, tintOverride: Color? = nil) -> some View {
-        HStack(spacing: 8) {
-            SettingsIconBadge(
-                systemImage: pane.systemImage,
-                color: tintOverride ?? pane.badgeColor,
-                size: 22
-            )
-            VStack(alignment: .leading, spacing: 1) {
-                Text(pane.title)
-                    .font(.system(size: 13))
-                    .lineLimit(1)
-                Text(summary)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-        }
-        .padding(.vertical, 1)
-        .tag(pane)
-    }
-
-    private var sidebarBottomBar: some View {
-        HStack(spacing: 8) {
-            SidebarActionGlassContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    Button(action: addWidgetArea) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 13, weight: .medium))
-                            .frame(width: 16, height: 16)
-                    }
-                    .settingsGlassCircleButtonStyle()
-                    .disabled(model.widgetRainAreas.count >= WidgetRainArea.maximumCount)
-                    .accessibilityLabel("Add Widget Area")
-                    .help("Add a widget rain area (up to \(WidgetRainArea.maximumCount))")
-
-                    Button(action: removeSelectedWidgetArea) {
-                        Image(systemName: "minus")
-                            .font(.system(size: 13, weight: .medium))
-                            .frame(width: 16, height: 16)
-                    }
-                    .settingsGlassCircleButtonStyle()
-                    .disabled(selectedWidgetIndex == nil)
-                    .accessibilityLabel("Remove Widget Area")
-                    .help("Remove the selected widget rain area")
-
-                    SettingsGlassMenuButton(
-                        systemImage: "ellipsis",
-                        accessibilityLabel: "Widget Area Actions",
-                        helpText: "More widget area actions",
-                        items: widgetMenuItems
-                    )
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.leading, 12)
-        .padding(.bottom, 12)
-        .padding(.trailing, 12)
-        .padding(.top, 6)
-    }
-
-    private var widgetMenuItems: [SettingsMenuAction] {
-        let canAdd = model.widgetRainAreas.count < WidgetRainArea.maximumCount
-        let duplicateTitle = selectedWidgetIndex.map { "Duplicate Widget \($0 + 1)" } ?? "Duplicate Selected Area"
-        return [
-            .item(1, title: "Add Widget Area", systemImage: "plus", isEnabled: canAdd) {
-                addWidgetArea()
-            },
-            .item(2, title: duplicateTitle, systemImage: "plus.square.on.square",
-                  isEnabled: selectedWidgetIndex != nil && canAdd) {
-                if let index = selectedWidgetIndex {
-                    duplicateWidgetArea(at: index)
-                }
-            },
-            .separator(3),
-            .item(4, title: "Show Placement Outline", systemImage: "viewfinder",
-                  isEnabled: !model.widgetRainAreas.isEmpty,
-                  isChecked: model.showsWidgetGuide) {
-                model.showsWidgetGuide.toggle()
-            },
-            .separator(5),
-            .item(6, title: "Remove All Widget Areas", systemImage: "trash",
-                  isEnabled: !model.widgetRainAreas.isEmpty) {
-                removeAllWidgetAreas()
-            }
-        ]
+        .contentMargins(.top, 6, for: .scrollContent)
+        .focused($isSidebarFocused)
+        .navigationSplitViewColumnWidth(min: 200, ideal: 215, max: 245)
     }
 
     // MARK: - Navigation Toolbar
@@ -215,6 +147,8 @@ struct PreferencesView: View {
             switch history.current {
             case .general:
                 generalPane
+            case .weather:
+                weatherPane
             case .playback:
                 playbackPane
             case .sky:
@@ -229,26 +163,96 @@ struct PreferencesView: View {
                 } else {
                     widgetRainEmptyPane
                 }
+            case .about:
+                aboutPane
             }
         }
         .formStyle(.grouped)
         .toggleStyle(.switch)
-        .contentMargins(.top, 6, for: .scrollContent)
+        .buttonBorderShape(.capsule)
+        .contentMargins(.top, 8, for: .scrollContent)
         .id(history.current)
     }
 
     @ViewBuilder
     private var generalPane: some View {
-        SettingsPageHeader(title: "General", systemImage: "gear", color: .gray)
+        SettingsPageHeader(pane: .general)
 
-        Section("Startup") {
+        Section("Startup & Behavior") {
             Toggle(isOn: Binding(get: { model.loginEnabled }, set: model.setLoginEnabled)) {
                 SettingsRowLabel(title: "Open at login", systemImage: "arrow.up.forward.app")
             }
-            .help("Closing the main window hides the Dock icon and keeps the wallpaper running in the menu bar. Reopen the window from the menu bar to restore the Dock icon. No helper process is installed.")
+            .help("Launch Weather Wallpaper automatically when you log in. No helper process is installed.")
+
+            if model.loginItemStatus == .requiresApproval {
+                LabeledContent {
+                    Button("Open Login Items…") {
+                        SMAppService.openSystemSettingsLoginItems()
+                    }
+                    .pillButton()
+                    .controlSize(.small)
+                } label: {
+                    SettingsRowLabel(title: "Approval Required", systemImage: "exclamationmark.triangle", tint: .orange)
+                }
+                .help("Allow Weather Wallpaper in System Settings → General → Login Items.")
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
+            if let error = model.loginItemError {
+                LabeledContent {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
+                        .multilineTextAlignment(.trailing)
+                } label: {
+                    SettingsRowLabel(title: "Login Item Error", systemImage: "xmark.octagon", tint: .red)
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
+            Toggle(isOn: Binding(get: { model.openOnHover }, set: model.setOpenOnHover)) {
+                SettingsRowLabel(title: "Open on Hover", systemImage: "cursorarrow.motionlines")
+            }
+            .help("Open the menu-bar weather capsule when moving the pointer over the weather item.")
+
+            if model.openOnHover {
+                LabeledContent {
+                    HStack(spacing: 8) {
+                        Slider(
+                            value: Binding(get: { model.hoverOpenDelay }, set: model.setHoverOpenDelay),
+                            in: HoverOpenDelay.minimum...HoverOpenDelay.maximum,
+                            step: HoverOpenDelay.step
+                        )
+                        .frame(maxWidth: 180)
+                        SettingsValueText(HoverOpenDelay.formatted(model.hoverOpenDelay), width: 56)
+                    }
+                } label: {
+                    SettingsRowLabel(title: "Hover Delay", systemImage: "timer")
+                }
+                .padding(.leading, 18)
+                .help("Delay before opening the menu-bar weather capsule on hover.")
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
+            Toggle(isOn: Binding(get: { model.showInDock }, set: model.setShowInDock)) {
+                SettingsRowLabel(title: "Show in Dock", systemImage: "dock.rectangle")
+            }
+            .help("Keep Weather Wallpaper in the Dock even after closing the main window. When off, closing the main window hides the Dock icon and keeps the app running in the menu bar.")
         }
+        .animation(.easeInOut(duration: 0.18), value: model.openOnHover)
+        .animation(.easeInOut(duration: 0.18), value: model.loginItemStatus)
+        .animation(.easeInOut(duration: 0.18), value: model.loginItemError != nil)
 
         Section("Desktop") {
+            LabeledContent {
+                Text(model.isLivePreview ? "Live Weather" : "Scene Preview")
+                    .foregroundStyle(.secondary)
+            } label: {
+                SettingsRowLabel(title: "Source", systemImage: "square.stack")
+            }
+            .help("Active wallpaper source currently selected in Weather Wallpaper.")
+
             LabeledContent {
                 Text("All connected displays (\(model.displayCount))")
                     .foregroundStyle(.secondary)
@@ -266,6 +270,7 @@ struct PreferencesView: View {
                         .foregroundStyle(.secondary)
                     if model.wallpaperActive {
                         Button("Remove", role: .destructive, action: model.removeWallpaper)
+                            .pillButton()
                             .help("Remove the live wallpaper and reveal your original macOS desktop.")
                     }
                 }
@@ -275,34 +280,228 @@ struct PreferencesView: View {
             .help("Apply live weather or a preview scene from the Weather Wallpaper window or menu bar.")
         }
 
-        Section("Sources") {
-            let provider = model.snapshot?.effectiveProvider ?? .openMeteo
+        Section("Time") {
             LabeledContent {
-                HStack(spacing: 6) {
-                    Link(provider.name, destination: provider.attributionURL)
-                    Text("·").foregroundStyle(.tertiary)
-                    Link(
-                        provider == .openMeteo ? "CC BY 4.0" : "Data Sources",
-                        destination: provider == .openMeteo
-                            ? URL(string: "https://creativecommons.org/licenses/by/4.0/")!
-                            : provider.attributionURL
-                    )
+                Picker("Time format", selection: Binding(
+                    get: { model.timeFormat },
+                    set: model.setTimeFormat
+                )) {
+                    ForEach(TimeFormatPreference.allCases) { Text($0.title).tag($0) }
                 }
+                .labelsHidden()
+                .nativeLiquidGlassTabs()
+                .fixedSize()
             } label: {
-                SettingsRowLabel(title: "Weather data", systemImage: "cloud")
+                SettingsRowLabel(title: "Time format", systemImage: "clock")
+            }
+            .help("Choose System, 12-hour (AM/PM), or 24-hour formatting for forecast hours and local time.")
+        }
+    }
+
+    @ViewBuilder
+    private var weatherPane: some View {
+        SettingsPageHeader(pane: .weather)
+
+        Section("City") {
+            if let city = model.city {
+                LabeledContent {
+                    Button("Change City…") { citySheetPresented = true }
+                        .pillButton()
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "mappin.and.ellipse")
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 20, alignment: .center)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(city.name)
+                                .foregroundStyle(.primary)
+                            if !city.region.isEmpty {
+                                Text(city.region)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
+                LabeledContent {
+                    Text(WeatherFormatting.time(model.now, zone: city.timeZone, format: model.timeFormat))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                } label: {
+                    SettingsRowLabel(title: "Local time", systemImage: "clock")
+                }
+            } else {
+                LabeledContent {
+                    Button("Choose City…") { citySheetPresented = true }
+                        .pillButton()
+                } label: {
+                    SettingsRowLabel(title: "No city selected", systemImage: "globe")
+                }
+                .help("Use a city's current weather for your desktop. Your location is never tracked.")
+            }
+        }
+
+        if let snapshot = model.snapshot {
+            Section {
+                LabeledContent {
+                    Text(snapshot.conditionDescription)
+                        .foregroundStyle(.secondary)
+                } label: {
+                    SettingsRowLabel(title: "Conditions", systemImage: "cloud.sun")
+                }
+
+                LabeledContent {
+                    Text(WeatherFormatting.temperature(snapshot.temperatureCelsius))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                } label: {
+                    SettingsRowLabel(title: "Temperature", systemImage: "thermometer.medium")
+                }
+
+                LabeledContent {
+                    Text(WeatherFormatting.time(snapshot.observedAt, zone: model.city?.timeZone ?? .gmt, format: model.timeFormat))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                } label: {
+                    SettingsRowLabel(title: "Valid at", systemImage: "clock.arrow.circlepath")
+                }
+
+                if let warning = model.cacheWarning {
+                    LabeledContent {
+                        Text(warning)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.trailing)
+                    } label: {
+                        SettingsRowLabel(title: "Cache warning", systemImage: "exclamationmark.triangle", tint: .orange)
+                    }
+                }
+            } header: {
+                Text(model.isStale ? "Cached Weather" : "Current Weather")
+            } footer: {
+                Text(snapshot.effectiveProvider == .openMeteo ? "Model-derived conditions from Open-Meteo." : "Saved conditions from the previous provider.")
             }
 
-            LabeledContent {
-                Link("NASA / LROC", destination: URL(string: "https://svs.gsfc.nasa.gov/4720/")!)
-            } label: {
-                SettingsRowLabel(title: "Moon imagery", systemImage: "moon.circle")
+            Section {
+                if let layers = snapshot.cloudLayers, layers.isUsable(at: model.now) {
+                    LabeledContent {
+                        Text(layers.low.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "Unknown")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    } label: {
+                        SettingsRowLabel(title: "Low", systemImage: "cloud")
+                    }
+
+                    LabeledContent {
+                        Text(layers.middle.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "Unknown")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    } label: {
+                        SettingsRowLabel(title: "Middle", systemImage: "cloud.fill")
+                    }
+
+                    LabeledContent {
+                        Text(layers.high.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "Unknown")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    } label: {
+                        SettingsRowLabel(title: "High", systemImage: "cloud.fog")
+                    }
+                } else {
+                    Text("Layer information is unavailable or stale. Using a conservative sky without invented high clouds.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Cloud Layers")
+            } footer: {
+                if let layers = snapshot.cloudLayers, layers.isUsable(at: model.now) {
+                    Text("Modeled layer fractions overlap. Shapes illustrate plausible conditions, not observed cloud genera.")
+                }
+            }
+        } else if model.city != nil {
+            Section("Current Weather") {
+                LabeledContent {
+                    HStack(spacing: 10) {
+                        Text(model.isFetching ? "Updating Weather…" : (model.weatherIssue?.title ?? "Weather Unavailable"))
+                            .foregroundStyle(.secondary)
+                        Button("Refresh", action: model.refresh)
+                            .pillButton()
+                            .disabled(model.isFetching)
+                    }
+                } label: {
+                    SettingsRowLabel(title: "Conditions", systemImage: "cloud.sun")
+                }
+            }
+        }
+
+        if let city = model.city {
+            let solar = model.isLivePreview
+                ? model.previewEnvironment.scene(at: ProcessInfo.processInfo.systemUptime).solar
+                : SolarCalculator.state(at: model.now, latitude: city.latitude, longitude: city.longitude)
+            Section {
+                LabeledContent {
+                    Text(Double(solar.moonIllumination).formatted(.percent.precision(.fractionLength(0))))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                } label: {
+                    SettingsRowLabel(title: "Illuminated", systemImage: "moonphase.waxing.gibbous")
+                }
+
+                LabeledContent {
+                    Text("\(Int(solar.moon.altitudeDegrees.rounded()))°")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                } label: {
+                    SettingsRowLabel(title: "Altitude", systemImage: "arrow.up.right")
+                }
+
+                LabeledContent {
+                    Text("\(Int(solar.moon.azimuthDegrees.rounded()))°")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                } label: {
+                    SettingsRowLabel(title: "Azimuth", systemImage: "safari")
+                }
+            } header: {
+                Text("Moon")
+            } footer: {
+                Text(solar.moon.altitudeDegrees < 0 ? "Below the horizon in \(city.name)." : "Calculated for \(city.name); azimuth is measured clockwise from north.")
+            }
+        }
+
+        if !model.upcomingHours.isEmpty {
+            Section(model.isStale ? "Cached Forecast" : "Hourly Forecast") {
+                ForEach(model.upcomingHours, id: \.date) { hour in
+                    HStack(spacing: 10) {
+                        Text(WeatherFormatting.time(hour.date, zone: model.city?.timeZone ?? .gmt, format: model.timeFormat))
+                            .monospacedDigit()
+                        Spacer()
+                        Image(systemName: hour.symbolName ?? hour.kind.symbol)
+                            .symbolRenderingMode(.multicolor)
+                            .frame(width: 20, alignment: .center)
+                            .accessibilityLabel(hour.kind.title)
+                        Text(WeatherFormatting.temperature(hour.temperatureCelsius))
+                            .monospacedDigit()
+                            .frame(minWidth: 38, alignment: .trailing)
+                        if hour.precipitationChance >= 0.1 {
+                            Text(hour.precipitationChance, format: .percent.precision(.fractionLength(0)))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .font(.caption)
+                                .frame(minWidth: 32, alignment: .trailing)
+                        }
+                    }
+                }
             }
         }
     }
 
     @ViewBuilder
     private var playbackPane: some View {
-        SettingsPageHeader(title: "Playback", systemImage: "play.fill", color: .green)
+        SettingsPageHeader(pane: .playback)
 
         Section("Animation & Power") {
             Toggle(isOn: Binding(
@@ -351,12 +550,54 @@ struct PreferencesView: View {
 
     @ViewBuilder
     private var skyPane: some View {
-        SettingsPageHeader(title: "Sky", systemImage: "cloud.sun.fill", color: .blue)
+        let previewKind = model.previewKind ?? model.preferences.appliedKind
+        let developmentOptions = CloudDevelopment.eligiblePreviews(for: previewKind)
+        SettingsPageHeader(pane: .sky)
 
-        Section("Preview Clouds") {
+        Section {
+            LabeledContent {
+                Picker("Cloud shape", selection: $model.previewCloudGenus) {
+                    Text("Automatic").tag(Optional<CloudGenus>.none)
+                    ForEach(CloudGenus.eligiblePreviews(for: previewKind)) { genus in
+                        Text(genus.title).tag(Optional(genus))
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 210)
+            } label: {
+                SettingsRowLabel(title: "Cloud shape", systemImage: "cloud.sun")
+            }
+            .help("Compatible shapes are offered for each scene. Raised Stratocumulus replaces the former cumulus look, keeping its thickness at a higher altitude. Named shapes are illustrative previews.")
+
+            if !developmentOptions.isEmpty {
+                LabeledContent {
+                    Picker("Cloud development", selection: $model.previewCloudDevelopment) {
+                        Text("Standard").tag(Optional<CloudDevelopment>.none)
+                        ForEach(developmentOptions) { Text($0.title).tag(Optional($0)) }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 210)
+                } label: {
+                    SettingsRowLabel(title: "Cloud development", systemImage: "cloud.bolt")
+                }
+                .help("Adds illustrative developing towers behind the scene’s ordinary clouds. Selecting a named cloud shape returns to standard development.")
+            }
+
+            LabeledContent {
+                Picker("Moon phase", selection: $model.previewMoonPhase) {
+                    ForEach(PreviewMoonPhase.allCases) { Text($0.title).tag($0) }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 210)
+            } label: {
+                SettingsRowLabel(title: "Moon phase", systemImage: "moon.stars")
+            }
+            .help("Live weather calculates the phase automatically. This control affects previews only.")
+
             LabeledContent {
                 HStack(spacing: 8) {
                     Slider(value: $model.cloudCoverageBias, in: -0.3...0.3, step: 0.01)
+                        .frame(maxWidth: 190)
                     SettingsValueText(formattedSignedPercent(model.cloudCoverageBias))
                 }
             } label: {
@@ -367,6 +608,7 @@ struct PreferencesView: View {
             LabeledContent {
                 HStack(spacing: 8) {
                     Slider(value: $model.cloudShade, in: 0...1, step: 0.01)
+                        .frame(maxWidth: 190)
                     SettingsValueText(formattedPercent(model.cloudShade))
                 }
             } label: {
@@ -377,12 +619,17 @@ struct PreferencesView: View {
             LabeledContent {
                 HStack(spacing: 8) {
                     Slider(value: $model.highCloudBias, in: -1...1, step: 0.01)
+                        .frame(maxWidth: 190)
                     SettingsValueText(formattedSignedPercent(model.highCloudBias))
                 }
             } label: {
                 SettingsRowLabel(title: "High veil", systemImage: "cloud.fog")
             }
             .help("Preview looks only — live weather uses its own data. High veils stay hidden behind opaque low clouds and fog.")
+        } header: {
+            Text("Preview Clouds")
+        } footer: {
+            Text("Preview looks only — live weather uses modeled low/mid/high layers with generic compatible shapes and calculates moon phase automatically.")
         }
 
         Section("Shooting Stars") {
@@ -395,6 +642,7 @@ struct PreferencesView: View {
             LabeledContent {
                 HStack(spacing: 8) {
                     Slider(value: $model.meteorSpeed, in: 0.25...2.5, step: 0.05)
+                        .frame(maxWidth: 190)
                     SettingsValueText(formattedSpeed(model.meteorSpeed))
                 }
             } label: {
@@ -403,11 +651,18 @@ struct PreferencesView: View {
             .disabled(!meteorsEnabled)
             .help("Fall speed multiplier for shooting stars.")
         }
+
+        Section("Preview Effects") {
+            Toggle(isOn: $model.previewMeteors) {
+                SettingsRowLabel(title: "Meteor shower", systemImage: "wand.and.stars")
+            }
+            .help("Preview-only demo that switches the preview to a thin night sky. Live weather is never altered.")
+        }
     }
 
     @ViewBuilder
     private var notchHazePane: some View {
-        SettingsPageHeader(title: "Notch Haze", systemImage: "moon.haze.fill", color: .indigo)
+        SettingsPageHeader(pane: .notchHaze)
 
         Section {
             Toggle(isOn: Binding(
@@ -434,8 +689,8 @@ struct PreferencesView: View {
                     ForEach(NotchHazeLayout.allCases) { Text($0.title).tag($0) }
                 }
                 .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 190)
+                .nativeLiquidGlassTabs()
+                .fixedSize()
             } label: {
                 SettingsRowLabel(title: "Notch layout", systemImage: "macbook")
             }
@@ -452,6 +707,7 @@ struct PreferencesView: View {
                             model.setNotchHaze(configuration)
                         }
                     ), in: 0...1, step: 0.05)
+                    .frame(maxWidth: 190)
                     SettingsValueText(formattedPercent(Double(model.notchHaze.intensity)))
                 }
             } label: {
@@ -464,11 +720,12 @@ struct PreferencesView: View {
 
     @ViewBuilder
     private var widgetRainEmptyPane: some View {
-        SettingsPageHeader(title: "Widget Rain", systemImage: "cloud.rain.fill", color: .cyan)
+        SettingsPageHeader(pane: .widgetRain, dimmed: true)
 
         Section {
             LabeledContent {
                 Button("Add Widget Area", action: addWidgetArea)
+                    .pillButton()
                     .disabled(model.widgetRainAreas.count >= WidgetRainArea.maximumCount)
             } label: {
                 SettingsRowLabel(title: "Widget areas", systemImage: "square.dashed")
@@ -488,11 +745,8 @@ struct PreferencesView: View {
     @ViewBuilder
     private func widgetAreaPane(index: Int) -> some View {
         let area = model.widgetRainAreas[index]
-        SettingsPageHeader(
-            title: "Widget \(index + 1)",
-            systemImage: "cloud.rain.fill",
-            color: area.enabled ? .cyan : .gray
-        )
+        let canAdd = model.widgetRainAreas.count < WidgetRainArea.maximumCount
+        SettingsPageHeader(pane: .widgetArea(index), dimmed: !area.enabled)
 
         Section("Behavior") {
             Toggle(isOn: Binding(
@@ -569,6 +823,118 @@ struct PreferencesView: View {
             }
             .help("Up to \(WidgetRainArea.maximumCount) manual areas shared across displays. Layouts scale proportionally on other displays.")
         }
+
+        Section("Widget Areas") {
+            LabeledContent {
+                Button("Add Widget Area", action: addWidgetArea)
+                    .pillButton()
+                    .disabled(!canAdd)
+            } label: {
+                SettingsRowLabel(title: "New area", systemImage: "plus.square")
+            }
+            .help("Add another widget rain area (up to \(WidgetRainArea.maximumCount)).")
+
+            LabeledContent {
+                Button("Duplicate") { duplicateWidgetArea(at: index) }
+                    .pillButton()
+                    .disabled(!canAdd)
+            } label: {
+                SettingsRowLabel(title: "Duplicate area", systemImage: "plus.square.on.square")
+            }
+            .help("Create a slightly offset copy of Widget \(index + 1).")
+
+            LabeledContent {
+                Button("Remove Widget \(index + 1)", role: .destructive) {
+                    removeWidgetArea(at: index)
+                }
+                .pillButton()
+            } label: {
+                SettingsRowLabel(title: "Remove area", systemImage: "trash")
+            }
+
+            if model.widgetRainAreas.count > 1 {
+                LabeledContent {
+                    Button("Remove All", role: .destructive, action: removeAllWidgetAreas)
+                        .pillButton()
+                } label: {
+                    SettingsRowLabel(title: "Remove all areas", systemImage: "trash.slash")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var aboutPane: some View {
+        SettingsPageHeader(pane: .about)
+
+        Section {
+            HStack(spacing: 12) {
+                if let icon = NSApp.applicationIconImage {
+                    Image(nsImage: icon)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 36, height: 36)
+                        .accessibilityHidden(true)
+                }
+                Text("Weather Wallpaper")
+                    .font(.headline)
+                Spacer()
+                Text(appVersionDescription)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            .padding(.vertical, 2)
+        }
+
+        Section {
+            let provider = model.snapshot?.effectiveProvider ?? .openMeteo
+            LabeledContent {
+                HStack(spacing: 6) {
+                    Link(provider.name, destination: provider.attributionURL)
+                    Text("·").foregroundStyle(.tertiary)
+                    Link(
+                        provider == .openMeteo ? "CC BY 4.0" : "Data Sources",
+                        destination: provider == .openMeteo
+                            ? URL(string: "https://creativecommons.org/licenses/by/4.0/")!
+                            : provider.attributionURL
+                    )
+                }
+            } label: {
+                SettingsRowLabel(title: "Weather data", systemImage: "cloud")
+            }
+
+            LabeledContent {
+                Link("NASA / LROC", destination: URL(string: "https://svs.gsfc.nasa.gov/4720/")!)
+            } label: {
+                SettingsRowLabel(title: "Moon imagery", systemImage: "moon.circle")
+            }
+        } header: {
+            Text("Sources")
+        } footer: {
+            Text("Lunar phase, orientation and position are calculated for the selected city. Preview scenes are illustrative.")
+        }
+
+        Section {
+            LabeledContent {
+                Button("Open Diagnostics…") {
+                    diagnosticsPresented = true
+                }
+                .pillButton()
+            } label: {
+                SettingsRowLabel(title: "Weather Diagnostics", systemImage: "doc.text.magnifyingglass")
+            }
+            .help("Inspect weather provider details and copy diagnostic information.")
+
+            LabeledContent {
+                Button("Quit Weather Wallpaper", role: .destructive) {
+                    NSApp.terminate(nil)
+                }
+                .pillButton()
+            } label: {
+                SettingsRowLabel(title: "Quit", systemImage: "power")
+            }
+            .help("Stop Weather Wallpaper and restore your original macOS desktop.")
+        }
     }
 
     private func widgetNumberInput(
@@ -638,11 +1004,6 @@ struct PreferencesView: View {
         history.didAddWidgetArea(at: areas.count - 1, previousCount: previousCount)
     }
 
-    private func removeSelectedWidgetArea() {
-        guard let index = selectedWidgetIndex else { return }
-        removeWidgetArea(at: index)
-    }
-
     private func removeWidgetArea(at index: Int) {
         var areas = model.widgetRainAreas
         guard areas.indices.contains(index) else { return }
@@ -659,39 +1020,12 @@ struct PreferencesView: View {
         history.didRemoveAllWidgetAreas()
     }
 
-    // MARK: - Sidebar Summaries & Formatting
+    // MARK: - Formatting & Display Helpers
 
-    private var generalSummary: String {
-        if model.wallpaperActive {
-            return "\(model.displayCount) \(model.displayCount == 1 ? "display" : "displays")"
-        }
-        return model.loginEnabled ? "Opens at login" : "Menu bar"
-    }
-
-    private var playbackSummary: String {
-        if !model.preferences.animationsEnabled { return "Paused" }
-        if model.isReduceMotion { return "Still frame" }
-        if model.preferences.efficientRendering || model.isOnBattery || model.isLowPower {
-            return "15 fps · Energy saver"
-        }
-        return "30 fps"
-    }
-
-    private var skySummary: String {
-        (model.preferences.meteorsEnabled ?? true) ? "Shooting stars on" : "Shooting stars off"
-    }
-
-    private var notchHazeSummary: String {
-        guard model.notchHaze.enabled else { return "Off" }
-        return "\(model.notchHaze.layout.title) · \(formattedPercent(Double(model.notchHaze.intensity)))"
-    }
-
-    private func widgetSummary(at index: Int) -> String {
-        let area = model.widgetRainAreas[index]
-        guard area.enabled else { return "Off" }
-        let width = Int((Double(area.width) * widgetPixelWidth).rounded())
-        let height = Int((Double(area.height) * widgetPixelHeight).rounded())
-        return "\(width) × \(height) px"
+    private var appVersionDescription: String {
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
+        return "Version \(short) (\(build))"
     }
 
     private func formattedPercent(_ value: Double) -> String {

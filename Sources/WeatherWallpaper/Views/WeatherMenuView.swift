@@ -2,151 +2,292 @@ import AppKit
 import SwiftUI
 import WeatherCore
 
-struct WeatherMenuLabel: View {
-    @ObservedObject var model: AppModel
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: model.snapshot?.symbolName ?? "cloud.sun")
-            if let snapshot = model.snapshot {
-                Text(Measurement(value: snapshot.temperatureCelsius, unit: UnitTemperature.celsius),
-                     format: .measurement(width: .narrow, usage: .weather,
-                                          numberFormatStyle: .number.precision(.fractionLength(0))))
-                    .monospacedDigit()
-                if model.isStale { Image(systemName: "clock").imageScale(.small) }
-            }
-        }
-        .accessibilityLabel(model.snapshot.map {
-            "\(model.city?.name ?? "Weather"): \(WeatherFormatting.temperature($0.temperatureCelsius)), \($0.conditionDescription)\(model.isStale ? ", cached" : "")"
-        } ?? "Weather Wallpaper")
-    }
-}
-
-/// A lightweight native weather popover; shares the app's cache and refresh schedule.
+/// A compact horizontal weather capsule for the menu bar; shares the app's cache and refresh schedule.
 /// No animated sky, location polling, or additional weather requests while open.
 struct WeatherMenuView: View {
     @ObservedObject var model: AppModel
-    @Environment(\.openWindow) private var openWindow
-    @State private var citySheetPresented = false
+    var onOpenMainWindow: () -> Void = {}
+    var usesStandaloneSurface: Bool = false
+    var snapshotOverride: WeatherSnapshot? = nil
+    var upcomingHoursOverride: [HourlyOutlook]? = nil
+
+    private let outerHeight: CGFloat = 78
+    private let outerInset: CGFloat = 11
+
+    private var activeSnapshot: WeatherSnapshot? { snapshotOverride ?? model.snapshot }
+    private var activeUpcomingHours: [HourlyOutlook] { upcomingHoursOverride ?? model.upcomingHours }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(model.city?.name ?? "Weather Wallpaper").font(.headline)
-                    if let city = model.city {
-                        Text(WeatherFormatting.time(model.now, zone: city.timeZone))
-                            .font(.caption).foregroundStyle(.secondary)
+        pillContent
+            .frame(height: outerHeight)
+            .modifier(OuterPillSurfaceModifier(usesStandaloneSurface: usesStandaloneSurface))
+            .fixedSize()
+    }
+
+    @ViewBuilder
+    private var pillContent: some View {
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: 12) {
+                coreBody
+            }
+        } else {
+            coreBody
+        }
+    }
+
+    @ViewBuilder
+    private var coreBody: some View {
+        if let snapshot = activeSnapshot {
+            populatedPill(snapshot)
+        } else {
+            emptyStatePill
+        }
+    }
+
+    // MARK: - Populated Weather Pill
+
+    private func populatedPill(_ snapshot: WeatherSnapshot) -> some View {
+        let hours = Array(activeUpcomingHours.prefix(5))
+        return HStack(spacing: 0) {
+            currentConditionsPill(snapshot)
+                .padding(.leading, outerInset)
+                .padding(.vertical, outerInset)
+
+            if !hours.isEmpty {
+                HStack(spacing: 18) {
+                    ForEach(hours, id: \.date) { hour in
+                        hourlyColumn(hour)
                     }
                 }
-                Spacer()
-                Button { citySheetPresented = true } label: {
-                    Label("Change City", systemImage: "mappin.and.ellipse")
-                }.labelStyle(.iconOnly).help("Change City")
-                Button(action: model.refresh) {
-                    Label(model.isFetching ? "Updating Weather…" : "Refresh Weather", systemImage: "arrow.clockwise")
-                }
-                .labelStyle(.iconOnly).help("Refresh Weather")
-                .disabled(model.city == nil || model.isFetching)
-            }
-            if let snapshot = model.snapshot {
-                conditions(snapshot)
-                if !model.upcomingHours.isEmpty {
-                    Divider()
-                    hourlyForecast
-                }
-                HStack {
-                    Text(model.isStale ? "Cached · Updated \(WeatherFormatting.time(snapshot.fetchedAt, zone: model.city?.timeZone ?? .gmt))"
-                         : "Updated \(WeatherFormatting.time(snapshot.fetchedAt, zone: model.city?.timeZone ?? .gmt))")
-                    Spacer()
-                    Link(snapshot.effectiveProvider.name, destination: snapshot.effectiveProvider.attributionURL)
-                }.font(.caption2).foregroundStyle(.secondary)
+                .padding(.leading, 20)
+                .padding(.trailing, 24)
             } else {
-                ContentUnavailableView {
-                    Label(model.isFetching ? "Updating Weather" : (model.city == nil ? "Choose a City" : "Weather Unavailable"), systemImage: "cloud.sun")
-                } description: {
-                    Text("Current conditions and hourly forecasts, right in your menu bar.")
-                } actions: {
-                    if model.city != nil { Button("Retry", action: model.refresh).disabled(model.isFetching) }
-                    Button("Choose City…") { citySheetPresented = true }
+                unavailableHoursTrailing
+                    .padding(.leading, 18)
+                    .padding(.trailing, 22)
+            }
+        }
+    }
+
+    private func currentConditionsPill(_ snapshot: WeatherSnapshot) -> some View {
+        Button(action: onOpenMainWindow) {
+            HStack(spacing: 8) {
+                weatherIcon(snapshot.symbolName, size: 21, frameWidth: 26, frameHeight: 24)
+                Text(WeatherFormatting.narrowTemperature(snapshot.temperatureCelsius))
+                    .font(.system(size: 22, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                    .fixedSize()
+                if model.isStale {
+                    Image(systemName: "clock")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
                 }
             }
-            if let issue = model.weatherIssue {
-                Label(issue.title, systemImage: issue == .offline ? "wifi.slash" : "exclamationmark.triangle")
-                    .font(.caption).foregroundStyle(.secondary)
+            .padding(.horizontal, 16)
+            .frame(maxHeight: .infinity)
+            .modifier(InnerGlassPillModifier())
+            .contentShape(Capsule(style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help("Open Settings")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(currentPillAccessibilityLabel(snapshot))
+        .accessibilityHint("Opens Weather Wallpaper")
+    }
+
+    private func hourlyColumn(_ hour: HourlyOutlook) -> some View {
+        let zone = model.city?.timeZone ?? .gmt
+        let hourText = WeatherFormatting.hour(hour.date, zone: zone, format: model.timeFormat)
+        let tempText = WeatherFormatting.narrowTemperature(hour.temperatureCelsius)
+        return VStack(spacing: 5) {
+            Text(hourText)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize()
+
+            HStack(spacing: 4) {
+                weatherIcon(hour.symbolName ?? hour.kind.symbol, size: 14.5, frameWidth: 20, frameHeight: 18)
+                Text(tempText)
+                    .font(.system(size: 15, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .fixedSize()
             }
-            Divider()
-            Toggle("Animate Wallpaper", isOn: Binding(get: { model.preferences.animationsEnabled }, set: model.setAnimations))
-                .toggleStyle(.switch).controlSize(.small)
-            HStack {
-                Button("Show Weather Wallpaper") { WindowPresenceController.showMainWindow(using: openWindow) }
-                    .keyboardShortcut("0")
-                Spacer()
-                Menu {
-                    Button("Use Live Weather") {
-                        model.previewKind = nil
-                        if model.canApplyLive { model.applyWallpaper() }
-                        else { citySheetPresented = true }
-                    }
-                    if model.wallpaperActive {
-                        Button("Remove Wallpaper", action: model.removeWallpaper)
+        }
+        .frame(minWidth: 52)
+        .help(hourlyTooltip(hour, hourText: hourText))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(hourlyAccessibilityLabel(hour, hourText: hourText))
+    }
+
+    private var unavailableHoursTrailing: some View {
+        HStack(spacing: 10) {
+            Text(model.weatherIssue?.title ?? "Forecast unavailable")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            if model.city != nil {
+                Button(action: model.refresh) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 12, weight: .semibold))
+                        .frame(width: 16, height: 16)
+                }
+                .modifier(CompactGlassCircleButtonModifier())
+                .disabled(model.isFetching)
+                .help(model.isFetching ? "Updating Weather…" : "Refresh Weather")
+                .accessibilityLabel("Refresh Weather")
+            }
+        }
+    }
+
+    // MARK: - Empty / Loading / Error Pill
+
+    private var emptyStatePill: some View {
+        HStack(spacing: 12) {
+            Button(action: onOpenMainWindow) {
+                HStack(spacing: 8) {
+                    if model.city != nil && model.isFetching {
+                        ProgressView()
+                            .controlSize(.small)
+                            .frame(width: 22, height: 22)
                     } else {
-                        Button("Resume Wallpaper", action: model.resumeWallpaper)
-                            .disabled(model.preferences.wallpaperSource == .live && !model.canApplyLive)
+                        weatherIcon(model.weatherIssue == .offline ? "wifi.slash" : "cloud.sun.fill",
+                                    size: 20, frameWidth: 24, frameHeight: 22)
                     }
-                    Button("Settings…") { WindowPresenceController.showSettingsWindow(using: openWindow) }
-                        .keyboardShortcut(",", modifiers: .command)
-                    Divider()
-                    Button("Quit Weather Wallpaper") { NSApp.terminate(nil) }.keyboardShortcut("q")
-                } label: { Label("App Controls", systemImage: "ellipsis") }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            }
-        }
-        .buttonStyle(.borderless)
-        .padding(16)
-        .frame(width: 360)
-        .sheet(isPresented: $citySheetPresented) { CitySearchSheet { model.selectCity($0) } }
-    }
-
-    private func conditions(_ snapshot: WeatherSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(WeatherFormatting.temperature(snapshot.temperatureCelsius))
-                        .font(.system(size: 42, weight: .light)).monospacedDigit()
-                    Text(snapshot.conditionDescription).font(.callout)
+                    Text(emptyStateTitle)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
                 }
-                Spacer()
-                Image(systemName: snapshot.symbolName)
-                    .symbolRenderingMode(.multicolor).font(.system(size: 42))
-                    .accessibilityHidden(true)
+                .padding(.horizontal, 16)
+                .frame(maxHeight: .infinity)
+                .modifier(InnerGlassPillModifier())
+                .contentShape(Capsule(style: .continuous))
             }
-            HStack {
-                Label(Measurement(value: snapshot.windMetersPerSecond * 3.6, unit: UnitSpeed.kilometersPerHour)
-                    .formatted(.measurement(width: .abbreviated, numberFormatStyle: .number.precision(.fractionLength(0)))),
-                      systemImage: "wind")
-                Spacer()
-                Label("\(snapshot.precipitationMillimetersPerHour.formatted(.number.precision(.fractionLength(0...1)))) mm/h", systemImage: "drop")
-            }.font(.caption).foregroundStyle(.secondary)
+            .buttonStyle(.plain)
+            .help("Open Settings")
+            .padding(.leading, outerInset)
+            .padding(.vertical, outerInset)
+            .padding(.trailing, model.city != nil && model.isFetching ? outerInset : 0)
+
+            if model.city == nil {
+                Button("Choose City…", action: onOpenMainWindow)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .modifier(CompactGlassCapsuleButtonModifier())
+                    .padding(.trailing, 16)
+                    .help("Open Weather Wallpaper to choose a city")
+            } else if !model.isFetching {
+                Button("Retry", action: model.refresh)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .modifier(CompactGlassCapsuleButtonModifier())
+                    .padding(.trailing, 16)
+                    .help("Retry fetching weather")
+            }
         }
     }
 
-    private var hourlyForecast: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Next Hours").font(.caption).foregroundStyle(.secondary)
-            HStack(alignment: .top, spacing: 0) {
-                ForEach(Array(model.upcomingHours.prefix(6)), id: \.date) { hour in
-                    VStack(spacing: 8) {
-                        Text(WeatherFormatting.hour(hour.date, zone: model.city?.timeZone ?? .gmt))
-                            .font(.caption2).foregroundStyle(.secondary)
-                        Image(systemName: hour.symbolName ?? hour.kind.symbol).symbolRenderingMode(.multicolor)
-                            .frame(height: 18).accessibilityLabel(hour.kind.title)
-                        Text(WeatherFormatting.temperature(hour.temperatureCelsius)).font(.callout).monospacedDigit()
-                        Text(hour.precipitationChance, format: .percent.precision(.fractionLength(0)))
-                            .font(.caption2).foregroundStyle(hour.precipitationChance >= 0.3 ? .blue : .secondary)
-                    }.frame(maxWidth: .infinity)
-                }
+    private var emptyStateTitle: String {
+        if model.city == nil { return "No City Selected" }
+        if model.isFetching { return "Updating Weather…" }
+        return model.weatherIssue?.title ?? "Weather Unavailable"
+    }
+
+    // MARK: - Icons & Tooltips
+
+    private func weatherIcon(_ symbolName: String, size: CGFloat, frameWidth: CGFloat, frameHeight: CGFloat) -> some View {
+        Image(systemName: symbolName)
+            .symbolRenderingMode(.multicolor)
+            .font(.system(size: size, weight: .medium))
+            .frame(width: frameWidth, height: frameHeight)
+            .accessibilityHidden(true)
+    }
+
+    private func currentPillAccessibilityLabel(_ snapshot: WeatherSnapshot) -> String {
+        let cityName = model.city?.name ?? "Weather"
+        let temp = WeatherFormatting.temperature(snapshot.temperatureCelsius)
+        let cached = model.isStale ? ", cached" : ""
+        return "\(cityName), \(temp), \(snapshot.conditionDescription)\(cached)"
+    }
+
+    private func hourlyTooltip(_ hour: HourlyOutlook, hourText: String) -> String {
+        let temp = WeatherFormatting.temperature(hour.temperatureCelsius)
+        if hour.precipitationChance >= 0.05 {
+            let precip = hour.precipitationChance.formatted(.percent.precision(.fractionLength(0)))
+            return "\(hourText) · \(hour.kind.title) · \(temp) · \(precip) chance of precipitation"
+        }
+        return "\(hourText) · \(hour.kind.title) · \(temp)"
+    }
+
+    private func hourlyAccessibilityLabel(_ hour: HourlyOutlook, hourText: String) -> String {
+        let temp = WeatherFormatting.temperature(hour.temperatureCelsius)
+        if hour.precipitationChance >= 0.05 {
+            let precip = hour.precipitationChance.formatted(.percent.precision(.fractionLength(0)))
+            return "\(hourText), \(hour.kind.title), \(temp), \(precip) chance of precipitation"
+        }
+        return "\(hourText), \(hour.kind.title), \(temp)"
+    }
+}
+
+// MARK: - Native Liquid Glass Modifiers (Zero Custom Strokes)
+
+private struct OuterPillSurfaceModifier: ViewModifier {
+    let usesStandaloneSurface: Bool
+
+    func body(content: Content) -> some View {
+        if usesStandaloneSurface {
+            if #available(macOS 26.0, *) {
+                content.glassEffect(.regular, in: Capsule(style: .continuous))
+            } else {
+                content.background(.ultraThinMaterial, in: Capsule(style: .continuous))
             }
+        } else {
+            content
+        }
+    }
+}
+
+private struct InnerGlassPillModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: Capsule(style: .continuous))
+        } else {
+            content.background(.regularMaterial, in: Capsule(style: .continuous))
+        }
+    }
+}
+
+private struct CompactGlassCapsuleButtonModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content
+                .buttonStyle(.glass)
+                .buttonBorderShape(.capsule)
+                .controlSize(.regular)
+        } else {
+            content
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .controlSize(.regular)
+        }
+    }
+}
+
+private struct CompactGlassCircleButtonModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26.0, *) {
+            content
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .controlSize(.regular)
+        } else {
+            content
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.circle)
+                .controlSize(.regular)
         }
     }
 }

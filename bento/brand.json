@@ -1,0 +1,50 @@
+{
+  "name": "Weather Wallpaper",
+  "hero_word": "Weather Wallpaper",
+  "version": "1.0.0",
+  "channel": "macOS",
+  "tagline": "Native Metal live weather for macOS",
+  "social_handle": "@weatherwallpaper",
+  "colors": {
+    "primary": "#1D6FD8",
+    "secondary": "#4CA8E0",
+    "accent_gradient": ["#123E8A", "#2576E3", "#4CA8E0"],
+    "field": "#E9E9E9",
+    "surface_light": "#FFFFFF",
+    "surface_dark": "#0B1020",
+    "ink_light": "#1D1D1F",
+    "ink_dark": "#FFFFFF"
+  },
+  "typography": {
+    "display": "SF Pro",
+    "label_weight": "medium",
+    "hero_weight": "semibold"
+  },
+  "assets": {
+    "icon": "assets/app-icon.png",
+    "hero_wallpaper": "assets/sky-hero.png",
+    "hero_focus_y": 0.44,
+    "hero_recipe": "glass-milky",
+    "accent_wallpapers": {
+      "golden": "assets/sky-golden.png",
+      "rain": "assets/sky-rain.png",
+      "sun": "assets/sky-sun.png",
+      "night": "assets/sky-night.png"
+    }
+  },
+  "proper_nouns": [
+    "Weather Wallpaper",
+    "Metal",
+    "Open-Meteo",
+    "NASA",
+    "LROC",
+    "macOS",
+    "Mac",
+    "MacBook",
+    "Apple Maps",
+    "Liquid Glass",
+    "WMO",
+    "HDR",
+    "SwiftUI"
+  ]
+}

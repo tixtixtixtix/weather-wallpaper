@@ -1,48 +1,51 @@
-import AppKit
-import SwiftUI
+import Foundation
 
-enum SettingsWindow {
-    static let id = "settings"
-    @MainActor static weak var window: NSWindow?
-}
-
-enum SettingsPane: Hashable {
+enum SettingsPane: Hashable, Sendable {
     case general
+    case weather
     case playback
     case sky
     case notchHaze
     case widgetRain
     case widgetArea(Int)
+    case about
 
     var title: String {
         switch self {
         case .general: "General"
+        case .weather: "Weather"
         case .playback: "Playback"
         case .sky: "Sky"
         case .notchHaze: "Notch Haze"
         case .widgetRain: "Widget Rain"
         case let .widgetArea(index): "Widget \(index + 1)"
+        case .about: "About"
         }
     }
 
+    var iconAssetName: String {
+        switch self {
+        case .general: "SettingsGeneral"
+        case .weather: "SettingsWeather"
+        case .playback: "SettingsPlayback"
+        case .sky: "SettingsSky"
+        case .notchHaze: "SettingsNotchHaze"
+        case .widgetRain, .widgetArea: "SettingsWidgetRain"
+        case .about: "SettingsAbout"
+        }
+    }
+
+    /// Fallback SF Symbol used when running in headless test harnesses without compiled asset catalogs.
     /// Every symbol is verified to exist on macOS 14.0 (the minimum deployment target).
     var systemImage: String {
         switch self {
         case .general: "gear"
+        case .weather: "thermometer.sun.fill"
         case .playback: "play.fill"
         case .sky: "cloud.sun.fill"
         case .notchHaze: "moon.haze.fill"
         case .widgetRain, .widgetArea: "cloud.rain.fill"
-        }
-    }
-
-    var badgeColor: Color {
-        switch self {
-        case .general: .gray
-        case .playback: .green
-        case .sky: .blue
-        case .notchHaze: .indigo
-        case .widgetRain, .widgetArea: .cyan
+        case .about: "info.circle"
         }
     }
 
@@ -52,7 +55,7 @@ enum SettingsPane: Hashable {
     }
 }
 
-struct SettingsNavigationHistory: Equatable {
+struct SettingsNavigationHistory: Equatable, Sendable {
     private(set) var entries: [SettingsPane]
     private(set) var currentIndex: Int
 

@@ -1,0 +1,363 @@
+[
+  {
+    "id": "hero",
+    "slot": "hero",
+    "carousel_slot": "hero",
+    "kind": "hero",
+    "sources": ["work-{profile}/hero.png"]
+  },
+  {
+    "id": "storm-xdr",
+    "slot": "l1",
+    "carousel_slot": "p2-top",
+    "label": "Branching Metal lightning",
+    "kind": "render-peek",
+    "peek": "bottom-right",
+    "peek_width_frac": 1.08,
+    "peek_height_frac": 1.32,
+    "peek_cut_x": 210,
+    "peek_cut_y": 270,
+    "bg": {
+      "dot_matrix": {
+        "base": "#FFFFFF",
+        "color": "#1D6FD8",
+        "spacing": 28,
+        "dot_radius": 2.4,
+        "opacity": 0.14,
+        "center": [0.42, 0.58],
+        "falloff": 0.45
+      }
+    },
+    "sources": [
+      {"image": "assets/device-xdr-storm.png", "min_text_pt": 0, "render_scale": 0}
+    ]
+  },
+  {
+    "id": "layered-rain",
+    "slot": "l2",
+    "carousel_slot": "p4-wide",
+    "label": "Layered rain and lens beads",
+    "kind": "full-bleed",
+    "scrim": true,
+    "focus": [0.50, 0.48],
+    "sources": [
+      {"image": "assets/sky-rain.png", "min_text_pt": 0, "render_scale": 0}
+    ]
+  },
+  {
+    "id": "version",
+    "slot": "l3",
+    "carousel_slot": "lockup",
+    "label": "Weather Wallpaper",
+    "sublabel": "Native for macOS",
+    "kind": "version-lockup",
+    "bg": "#FFFFFF",
+    "sources": [
+      {"image": "assets/app-icon.png", "min_text_pt": 0, "render_scale": 0}
+    ]
+  },
+  {
+    "id": "lunar-moon",
+    "slot": "l4",
+    "carousel_slot": "p3-square",
+    "label": "Topocentric NASA moon",
+    "kind": "icon",
+    "bg": {
+      "pulse_rings": {
+        "base": "#0B1020",
+        "color": "#60A5FA",
+        "center": [0.5, 0.40],
+        "count": 5,
+        "spacing": 62,
+        "width": 20,
+        "opacity": 0.16,
+        "start": 92,
+        "glow": 0.22
+      }
+    },
+    "sources": [
+      {"image": "assets/icon-lunar-moon.png", "min_text_pt": 0, "render_scale": 0}
+    ]
+  },
+  {
+    "id": "cloud-families",
+    "slot": "l5",
+    "carousel": false,
+    "label": "Ten WMO cloud families",
+    "kind": "render-float",
+    "shadow": false,
+    "bg": "#FFFFFF",
+    "sources": [
+      {"image": "assets/ui-cloud-families.png", "render_scale": 3, "native": true, "min_text_pt": 18}
+    ]
+  },
+  {
+    "id": "weather-glyphs",
+    "slot": "c1",
+    "carousel": false,
+    "label": "Every sky condition live",
+    "kind": "icon-row",
+    "bg": {
+      "caustic_bands": {
+        "base": "#FFFFFF",
+        "color": "#1D6FD8",
+        "accent_color": "#4CA8E0",
+        "angle": -22,
+        "bands": 3,
+        "opacity": 0.12,
+        "curve": 0.16
+      }
+    },
+    "sources": [
+      {"image": "assets/glyph-weather-strip.png", "min_text_pt": 0, "render_scale": 0}
+    ]
+  },
+  {
+    "id": "menu-forecast",
+    "slot": "c2",
+    "carousel": false,
+    "label": "Six-hour menu bar forecast",
+    "kind": "render-float",
+    "shadow": false,
+    "bg": "#FFFFFF",
+    "sources": [
+      {"image": "assets/ui-forecast-bar.png", "render_scale": 3, "native": true, "min_text_pt": 13}
+    ]
+  },
+  {
+    "id": "metal-engine",
+    "slot": "c3",
+    "carousel": false,
+    "label": "Native Metal atmosphere engine",
+    "kind": "icon-row",
+    "bg": "#FFFFFF",
+    "sources": [
+      {"image": "assets/row-01-sun.png", "min_text_pt": 0, "render_scale": 0},
+      {"image": "assets/row-02-clouds.png", "min_text_pt": 0, "render_scale": 0},
+      {"image": "assets/row-03-rain.png", "min_text_pt": 0, "render_scale": 0},
+      {"image": "assets/row-04-lightning.png", "min_text_pt": 0, "render_scale": 0},
+      {"image": "assets/row-05-snow.png", "min_text_pt": 0, "render_scale": 0},
+      {"image": "assets/row-06-haze.png", "min_text_pt": 0, "render_scale": 0}
+    ]
+  },
+  {
+    "id": "city-search-bento",
+    "slot": "c4",
+    "carousel": false,
+    "label": "Zero-tracking city search",
+    "kind": "wall-float",
+    "bg": {
+      "wallpaper": "golden",
+      "focus": [0.50, 0.48],
+      "scrim": {
+        "colors": ["#00000000", "#00000066"],
+        "y0": 0.60,
+        "y1": 1.0
+      }
+    },
+    "sources": [
+      {"image": "assets/ui-city-search.png", "render_scale": 3, "native": true, "min_text_pt": 16}
+    ]
+  },
+  {
+    "id": "notch-haze",
+    "slot": "r1",
+    "carousel_slot": "p3-big",
+    "label": "Moonlit notch haze",
+    "kind": "render-peek",
+    "peek": "bottom",
+    "peek_width_frac": 0.94,
+    "peek_cut": 122,
+    "bg": {
+      "rings": {
+        "base": "#FFFFFF",
+        "color": "#4F46E5",
+        "center": [0.50, 0.56],
+        "count": 6,
+        "spacing": 48,
+        "width": 16,
+        "opacity": 0.10,
+        "start": 110,
+        "falloff": 0.28
+      }
+    },
+    "sources": [
+      {"image": "assets/device-mbp-notch-haze.png", "min_text_pt": 0, "render_scale": 0}
+    ]
+  },
+  {
+    "id": "menu-popover-3d",
+    "slot": "r2",
+    "carousel": false,
+    "label": "Persistent menu bar weather",
+    "kind": "render-peek",
+    "peek": "top-right",
+    "peek_width_frac": 1.06,
+    "peek_height_frac": 1.62,
+    "peek_cut_x": 155,
+    "peek_cut_y": 170,
+    "bg": {
+      "caustic_bands": {
+        "base": "#FFFFFF",
+        "color": "#2576E3",
+        "accent_color": "#4CA8E0",
+        "angle": 24,
+        "bands": 3,
+        "opacity": 0.11,
+        "curve": 0.16
+      }
+    },
+    "sources": [
+      {"image": "assets/ui-menu-stage-3d.png", "render_scale": 3, "native": true, "min_text_pt": 16}
+    ]
+  },
+  {
+    "id": "energy-fps",
+    "slot": "r3",
+    "carousel": false,
+    "label": "Adaptive 30 and 15 fps",
+    "kind": "icon",
+    "bg": {
+      "radial_ticks": {
+        "base": "#FFFFFF",
+        "color": "#059669",
+        "count": 60,
+        "major_every": 5,
+        "inner_r": 146,
+        "outer_r": 236,
+        "opacity": 0.22,
+        "center": [0.5, 0.42],
+        "falloff": 0.30
+      }
+    },
+    "sources": [
+      {"image": "assets/icon-energy-fps.png", "min_text_pt": 0, "render_scale": 0}
+    ]
+  },
+  {
+    "id": "energy-fps-carousel",
+    "bento": false,
+    "carousel_slot": "p1-small",
+    "label": "Energy saver",
+    "kind": "icon-beside",
+    "bg": "#FFFFFF",
+    "sources": [
+      {"image": "assets/icon-energy-fps.png", "min_text_pt": 0, "render_scale": 0}
+    ]
+  },
+  {
+    "id": "solar-optics",
+    "slot": "r4",
+    "carousel": false,
+    "label": "Solar bloom and lens flares",
+    "kind": "full-bleed",
+    "scrim": true,
+    "focus": [0.54, 0.34],
+    "sources": [
+      {"image": "assets/sky-sun.png", "min_text_pt": 0, "render_scale": 0}
+    ]
+  },
+  {
+    "id": "menu-bar-shortcut",
+    "slot": "r5",
+    "carousel": false,
+    "label": "Instant menu bar mode",
+    "kind": "wall-float",
+    "shadow": false,
+    "bg": {
+      "pulse_rings": {
+        "base": "#0E1528",
+        "color": "#38BDF8",
+        "center": [0.5, 0.40],
+        "count": 5,
+        "spacing": 66,
+        "width": 18,
+        "opacity": 0.15,
+        "start": 88,
+        "glow": 0.20
+      }
+    },
+    "sources": [
+      {"image": "assets/ui-shortcuts.png", "min_text_pt": 0, "render_scale": 0}
+    ]
+  },
+  {
+    "id": "sky-cards-bridge",
+    "bento": false,
+    "carousel_slot": "cards-s1",
+    "label": "Live Metal skies",
+    "kind": "card-sequence",
+    "shadow": false,
+    "bg": "#FFFFFF",
+    "sources": [
+      {"image": "assets/card-01-sun.png", "min_text_pt": 0, "render_scale": 0},
+      {"image": "assets/card-02-cumulus.png", "min_text_pt": 0, "render_scale": 0},
+      {"image": "assets/card-03-snow.png", "min_text_pt": 0, "render_scale": 0},
+      {"image": "assets/card-04-night.png", "min_text_pt": 0, "render_scale": 0}
+    ]
+  },
+  {
+    "id": "native-controls-pills",
+    "bento": false,
+    "carousel_slot": "p2-tall",
+    "label": "Native macOS controls",
+    "kind": "staggered-pills",
+    "pill_width_frac": 0.96,
+    "pill_gap": 28,
+    "peek_bleed": 0.08,
+    "shadow": false,
+    "bg": "#FFFFFF",
+    "sources": [
+      {"image": "assets/ui-pill-1.png", "render_scale": 3, "native": true, "min_text_pt": 20},
+      {"image": "assets/ui-pill-2.png", "render_scale": 3, "native": true, "min_text_pt": 20},
+      {"image": "assets/ui-pill-3.png", "render_scale": 3, "native": true, "min_text_pt": 20}
+    ]
+  },
+  {
+    "id": "city-search-carousel",
+    "bento": false,
+    "carousel_slot": "wall-s3",
+    "label": "Zero-tracking city search",
+    "kind": "wall-float",
+    "bg": {
+      "wallpaper": "golden",
+      "focus": [0.50, 0.48],
+      "scrim": {
+        "colors": ["#00000000", "#00000066"],
+        "y0": 0.60,
+        "y1": 1.0
+      }
+    },
+    "sources": [
+      {"image": "assets/ui-city-search-carousel.png", "render_scale": 3, "native": true, "min_text_pt": 22}
+    ]
+  },
+  {
+    "id": "metal-icons-carousel",
+    "bento": false,
+    "carousel_slot": "p4-small",
+    "label": "Native Metal atmosphere",
+    "kind": "icon-row",
+    "bg": "#FFFFFF",
+    "sources": [
+      {"image": "assets/row-01-sun.png", "min_text_pt": 0, "render_scale": 0},
+      {"image": "assets/row-02-clouds.png", "min_text_pt": 0, "render_scale": 0},
+      {"image": "assets/row-04-lightning.png", "min_text_pt": 0, "render_scale": 0}
+    ]
+  },
+  {
+    "id": "menu-popover-carousel",
+    "bento": false,
+    "carousel_slot": "p4-tall",
+    "label": "Persistent menu bar weather",
+    "kind": "render-peek",
+    "peek": "top",
+    "peek_width_frac": 0.90,
+    "peek_cut": 54,
+    "shadow": false,
+    "bg": "#FFFFFF",
+    "sources": [
+      {"image": "assets/ui-menu-card-tall.png", "render_scale": 3, "native": true, "min_text_pt": 14}
+    ]
+  }
+]

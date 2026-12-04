@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="g" x1="0%" y1="18%" x2="0%" y2="84%">
+      <stop offset="0%" stop-color="#58F08D"/>
+      <stop offset="100%" stop-color="#19C462"/>
+    </linearGradient>
+  </defs>
+  <path d="M 338.00 294.00 Q 338.00 232.00 389.88 265.94 L 714.12 478.06 Q 766.00 512.00 714.12 545.94 L 389.88 758.06 Q 338.00 792.00 338.00 730.00 Z" fill="url(#g)"/>
+</svg>

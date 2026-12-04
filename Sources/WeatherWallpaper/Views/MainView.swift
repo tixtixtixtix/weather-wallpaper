@@ -1,3 +1,5 @@
+import AppKit
+import CoreText
 import SwiftUI
 import WeatherCore
 
@@ -59,6 +61,10 @@ struct MainView: View {
         .onAppear {
             let action = openWindow
             model.showMainWindow = { WindowPresenceController.showMainWindow(using: action) }
+            model.showSettingsWindow = { SettingsWindowCoordinator.shared.openSettings(using: action) }
+            SettingsWindowCoordinator.shared.openWindowHandler = {
+                action(id: SettingsWindow.id)
+            }
         }
     }
 
@@ -73,27 +79,36 @@ struct MainView: View {
                 } description: {
                     Text("Use a city's current weather for your desktop. Your location is never tracked.")
                 } actions: {
-                    Button("Choose City…") { citySheetPresented = true }.buttonStyle(.borderedProminent)
+                    Button("Choose City…") { citySheetPresented = true }
+                        .buttonStyle(.borderedProminent)
+                        .pillButton()
                 }
                 .foregroundStyle(.white)
             } else {
-                VStack(spacing: 8) {
+                VStack(spacing: 6) {
                     Text(model.isLivePreview ? (model.city?.name ?? "") : (model.previewKind?.title ?? ""))
-                        .font(.system(size: 28, weight: .regular)).accessibilityAddTraits(.isHeader)
+                        .modifier(LockScreenStatusTextStyle(size: 26, opacity: 0.90))
+                        .accessibilityAddTraits(.isHeader)
                     if model.isLivePreview, let snapshot = model.snapshot {
-                        Text(WeatherFormatting.temperature(snapshot.temperatureCelsius))
-                            .font(.system(size: 84, weight: .thin)).monospacedDigit()
-                        Text(snapshot.conditionDescription).font(.title3)
-                        if model.isStale { Label("Last Known Weather", systemImage: "clock").font(.callout) }
+                        LiquidGlassTemperatureText(
+                            text: WeatherFormatting.temperature(snapshot.temperatureCelsius),
+                            fontSize: 84
+                        )
+                        Text(snapshot.conditionDescription)
+                            .modifier(LockScreenStatusTextStyle(size: 21, opacity: 0.88))
+                        if model.isStale {
+                            Label("Last Known Weather", systemImage: "clock")
+                                .modifier(LockScreenStatusTextStyle(size: 15, opacity: 0.80))
+                        }
                     } else if model.isLivePreview {
-                        Text(model.isFetching ? "Updating Weather…" : "Weather Unavailable").font(.callout)
+                        Text(model.isFetching ? "Updating Weather…" : "Weather Unavailable")
+                            .modifier(LockScreenStatusTextStyle(size: 20, opacity: 0.86))
                     } else {
-                        Text("\(model.previewTime.title) · Scene Preview").font(.callout)
+                        Text("\(model.previewTime.title) · Scene Preview")
+                            .modifier(LockScreenStatusTextStyle(size: 20, opacity: 0.86))
                     }
                     Spacer()
                 }
-                .foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.20), radius: 3, y: 1)
                 .padding(.top, 40).padding(.horizontal)
                 .allowsHitTesting(false)
                 .accessibilityElement(children: .combine)
@@ -105,7 +120,8 @@ struct MainView: View {
                     Picker("Time of Day", selection: $model.previewTime) {
                         ForEach(PreviewTime.allCases) { Text($0.title).tag($0) }
                     }
-                    .pickerStyle(.segmented).frame(maxWidth: 360)
+                    .nativeLiquidGlassTabs()
+                    .frame(maxWidth: 360)
                     .help("Scene previews use illustrative sun and moon positions, not live ephemerides")
                     Picker("Cloud Shape", selection: $model.previewCloudGenus) {
                         Text("Automatic").tag(Optional<CloudGenus>.none)
@@ -123,7 +139,10 @@ struct MainView: View {
                             .font(.callout)
                         Spacer()
                         Button("Details…") { diagnosticsPresented = true }
-                        Button("Retry", action: model.refresh).disabled(model.isFetching)
+                            .pillButton()
+                        Button("Retry", action: model.refresh)
+                            .pillButton()
+                            .disabled(model.isFetching)
                     }
                 }
                 if let error = model.rendererError {
@@ -131,9 +150,10 @@ struct MainView: View {
                 }
                 HStack {
                     if model.isLivePreview {
-                        Button { citySheetPresented = true } label: {
-                            Label(model.city == nil ? "Choose City…" : "Change City…", systemImage: "mappin.and.ellipse")
+                        Button(model.city == nil ? "Choose City…" : "Change City…") {
+                            citySheetPresented = true
                         }
+                        .pillButton()
                     } else {
                         Text("Preview scenes don't represent current weather.").font(.caption).foregroundStyle(.secondary)
                     }
@@ -252,8 +272,9 @@ struct MainView: View {
                 Section("City") {
                     Text(city.name).font(.headline)
                     Text(city.region).foregroundStyle(.secondary)
-                    LabeledContent("Local Time", value: WeatherFormatting.time(model.now, zone: city.timeZone))
+                    LabeledContent("Local Time", value: WeatherFormatting.time(model.now, zone: city.timeZone, format: model.timeFormat))
                     Button("Change City…") { citySheetPresented = true }
+                        .pillButton()
                 }
                 if model.isLivePreview {
                     Section("Moon") {
@@ -270,7 +291,7 @@ struct MainView: View {
                 Section(model.isStale ? "Cached Weather" : "Current Weather") {
                     LabeledContent("Conditions", value: snapshot.conditionDescription)
                     LabeledContent("Temperature", value: WeatherFormatting.temperature(snapshot.temperatureCelsius))
-                    LabeledContent("Valid At", value: WeatherFormatting.time(snapshot.observedAt, zone: model.city?.timeZone ?? .gmt))
+                    LabeledContent("Valid At", value: WeatherFormatting.time(snapshot.observedAt, zone: model.city?.timeZone ?? .gmt, format: model.timeFormat))
                     Text(snapshot.effectiveProvider == .openMeteo ? "Model-derived conditions from Open-Meteo." : "Saved conditions from the previous provider.")
                         .font(.caption).foregroundStyle(.secondary)
                     if let warning = model.cacheWarning { Text(warning).font(.caption).foregroundStyle(.secondary) }
@@ -293,7 +314,7 @@ struct MainView: View {
                     Section(model.isStale ? "Cached Forecast" : "Hourly Forecast") {
                         ForEach(model.upcomingHours, id: \.date) { hour in
                             HStack {
-                                Text(WeatherFormatting.time(hour.date, zone: model.city?.timeZone ?? .gmt))
+                                Text(WeatherFormatting.time(hour.date, zone: model.city?.timeZone ?? .gmt, format: model.timeFormat))
                                 Spacer()
                                 Image(systemName: hour.symbolName ?? hour.kind.symbol).symbolRenderingMode(.multicolor)
                                     .accessibilityLabel(hour.kind.title)
@@ -315,6 +336,7 @@ struct MainView: View {
             }
         }
         .formStyle(.grouped)
+        .buttonBorderShape(.capsule)
         .inspectorColumnWidth(min: 270, ideal: 310, max: 380)
     }
 }
@@ -325,15 +347,43 @@ enum WeatherFormatting {
             .formatted(.measurement(width: .abbreviated, usage: .weather,
                                     numberFormatStyle: .number.precision(.fractionLength(0))))
     }
-    static func time(_ date: Date, zone: TimeZone) -> String {
-        var style = Date.FormatStyle.dateTime.hour().minute()
-        style.timeZone = zone
-        return date.formatted(style)
+    static func narrowTemperature(_ celsius: Double) -> String {
+        Measurement(value: celsius, unit: UnitTemperature.celsius)
+            .formatted(.measurement(width: .narrow, usage: .weather, hidesScaleName: true,
+                                    numberFormatStyle: .number.precision(.fractionLength(0))))
     }
-    static func hour(_ date: Date, zone: TimeZone) -> String {
-        var style = Date.FormatStyle.dateTime.hour()
-        style.timeZone = zone
-        return date.formatted(style)
+    static func time(_ date: Date, zone: TimeZone, format: TimeFormatPreference = .system) -> String {
+        switch format {
+        case .system:
+            var style = Date.FormatStyle.dateTime.hour().minute()
+            style.timeZone = zone
+            return date.formatted(style)
+        case .twelveHour:
+            return posixFormatted(date, zone: zone, pattern: "h:mm a")
+        case .twentyFourHour:
+            return posixFormatted(date, zone: zone, pattern: "HH:mm")
+        }
+    }
+    static func hour(_ date: Date, zone: TimeZone, format: TimeFormatPreference = .system) -> String {
+        switch format {
+        case .system:
+            var style = Date.FormatStyle.dateTime.hour()
+            style.timeZone = zone
+            return date.formatted(style)
+        case .twelveHour:
+            return posixFormatted(date, zone: zone, pattern: "h a")
+        case .twentyFourHour:
+            return posixFormatted(date, zone: zone, pattern: "HH':00'")
+        }
+    }
+
+    private static func posixFormatted(_ date: Date, zone: TimeZone, pattern: String) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = zone
+        formatter.dateFormat = pattern
+        return formatter.string(from: date)
     }
 }
 
@@ -347,5 +397,105 @@ struct WeatherAttributionView: View {
             Link(provider == .openMeteo ? "CC BY 4.0" : "Data Sources", destination: provider == .openMeteo
                  ? URL(string: "https://creativecommons.org/licenses/by/4.0/")! : provider.attributionURL)
         }.font(.caption)
+    }
+}
+
+// MARK: - Lock Screen Liquid Glass Temperature & Status Typography
+
+private struct LockScreenStatusTextStyle: ViewModifier {
+    let size: CGFloat
+    let opacity: Double
+
+    func body(content: Content) -> some View {
+        content
+            .font(.system(size: size, weight: .semibold))
+            .tracking(-0.2)
+            .foregroundStyle(.white.opacity(opacity))
+            .shadow(color: .black.opacity(0.22), radius: 5, y: 1)
+    }
+}
+
+struct LiquidGlassGlyphOutline {
+    let path: CGPath
+    let size: CGSize
+
+    init(text: String, fontSize: CGFloat, weight: NSFont.Weight = .bold, kern: CGFloat = -1.5) {
+        let font = NSFont.systemFont(ofSize: fontSize, weight: weight)
+        let attributed = NSAttributedString(
+            string: text,
+            attributes: [.font: font, .kern: kern]
+        )
+        let line = CTLineCreateWithAttributedString(attributed)
+        let runs = (CTLineGetGlyphRuns(line) as? [CTRun]) ?? []
+        let combined = CGMutablePath()
+
+        for run in runs {
+            let count = CTRunGetGlyphCount(run)
+            guard count > 0 else { continue }
+            var glyphs = [CGGlyph](repeating: 0, count: count)
+            var positions = [CGPoint](repeating: .zero, count: count)
+            CTRunGetGlyphs(run, CFRangeMake(0, 0), &glyphs)
+            CTRunGetPositions(run, CFRangeMake(0, 0), &positions)
+
+            let runAttributes = CTRunGetAttributes(run) as NSDictionary
+            let runFont = (runAttributes[kCTFontAttributeName as String] as! CTFont?) ?? (font as CTFont)
+
+            for index in 0..<count {
+                if let glyphPath = CTFontCreatePathForGlyph(runFont, glyphs[index], nil) {
+                    let translation = CGAffineTransform(translationX: positions[index].x, y: positions[index].y)
+                    combined.addPath(glyphPath, transform: translation)
+                }
+            }
+        }
+
+        let bounds = combined.boundingBoxOfPath
+        guard !bounds.isEmpty, bounds.width.isFinite, bounds.height.isFinite else {
+            self.path = CGPath(rect: .zero, transform: nil)
+            self.size = .zero
+            return
+        }
+
+        // Flip CoreText Y-up coordinates into SwiftUI Y-down coordinates, normalized to (0, 0).
+        var normalize = CGAffineTransform(scaleX: 1, y: -1)
+            .translatedBy(x: -bounds.minX, y: -bounds.maxY)
+        self.path = combined.copy(using: &normalize) ?? combined
+        self.size = bounds.size
+    }
+}
+
+private struct LiquidGlassGlyphShape: Shape {
+    let outline: LiquidGlassGlyphOutline
+
+    func path(in rect: CGRect) -> Path {
+        guard outline.size.width > 0, outline.size.height > 0 else { return Path() }
+        let dx = (rect.width - outline.size.width) / 2
+        let dy = (rect.height - outline.size.height) / 2
+        var center = CGAffineTransform(translationX: dx, y: dy)
+        return Path(outline.path.copy(using: &center) ?? outline.path)
+    }
+}
+
+private struct LiquidGlassTemperatureText: View {
+    let text: String
+    let fontSize: CGFloat
+
+    var body: some View {
+        if #available(macOS 26.0, *) {
+            let outline = LiquidGlassGlyphOutline(text: text, fontSize: fontSize, weight: .bold, kern: -1.5)
+            let shape = LiquidGlassGlyphShape(outline: outline)
+            Color.clear
+                .frame(
+                    width: ceil(outline.size.width) + 8,
+                    height: ceil(outline.size.height) + 4
+                )
+                .glassEffect(.clear.tint(.white.opacity(0.18)), in: shape)
+                .accessibilityLabel(text)
+        } else {
+            Text(text)
+                .font(.system(size: fontSize, weight: .bold))
+                .tracking(-1.5)
+                .foregroundStyle(.white.opacity(0.86))
+                .shadow(color: .black.opacity(0.24), radius: 6, y: 2)
+        }
     }
 }

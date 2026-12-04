@@ -23,7 +23,10 @@ struct WeatherDiagnosticsView: View {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(model.diagnosticText, forType: .string)
                 }
-                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                .pillButton()
+                Button("Done") { dismiss() }
+                    .pillButton()
+                    .keyboardShortcut(.defaultAction)
             }
         }
         .padding(24).frame(width: 530)

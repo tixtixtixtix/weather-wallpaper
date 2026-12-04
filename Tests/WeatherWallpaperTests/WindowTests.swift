@@ -18,11 +18,14 @@ final class WindowTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(host.fittingSize.width, 660)
         XCTAssertGreaterThanOrEqual(host.fittingSize.height, 480)
         XCTAssertFalse(window.isRestorable)
+        XCTAssertEqual(window.titleVisibility, .hidden)
+        XCTAssertTrue(SettingsWindowCoordinator.shared.isSettingsWindow(window))
         XCTAssertFalse(model.isFetching)
         XCTAssertFalse(model.wallpaperActive)
         XCTAssertFalse(window.isVisible)
         window.contentView = nil
         window.close()
+        SettingsWindowCoordinator.shared.resetForTesting()
     }
 
     func testSettingsNavigationHistoryTracksBackForwardAndWidgetMutations() {
@@ -82,11 +85,177 @@ final class WindowTests: XCTestCase {
 
     func testSettingsPaneSymbolsAndGeneralGearIconExist() {
         XCTAssertEqual(SettingsPane.general.systemImage, "gear")
-        let panes: [SettingsPane] = [.general, .playback, .sky, .notchHaze, .widgetRain, .widgetArea(0)]
+        let panes: [SettingsPane] = [.general, .weather, .playback, .sky, .notchHaze, .widgetRain, .widgetArea(0), .about]
         for pane in panes {
+            XCTAssertFalse(pane.iconAssetName.isEmpty, "Missing icon asset name for \(pane.title)")
             XCTAssertNotNil(NSImage(systemSymbolName: pane.systemImage, accessibilityDescription: nil),
                             "Missing SF Symbol \(pane.systemImage) for \(pane.title)")
         }
+
+        let rowSymbols = [
+            "arrow.up.forward.app", "exclamationmark.triangle", "xmark.octagon",
+            "cursorarrow.motionlines", "timer", "dock.rectangle", "clock",
+            "square.stack", "display", "display.2", "desktopcomputer",
+            "mappin.and.ellipse", "globe", "cloud.sun", "thermometer.medium",
+            "clock.arrow.circlepath", "cloud.fill", "moonphase.waxing.gibbous",
+            "arrow.up.right", "safari",
+            "play.circle", "leaf", "gauge.with.needle", "bolt", "sun.max",
+            "cloud", "cloud.bolt", "moon.stars", "shadow", "cloud.fog",
+            "sparkles", "gauge.medium", "wand.and.stars",
+            "moon.haze", "macbook", "circle.lefthalf.filled",
+            "square.dashed", "drop", "viewfinder",
+            "arrow.right.to.line", "arrow.down.to.line", "arrow.left.and.right",
+            "arrow.up.and.down", "rectangle.roundedtop",
+            "plus.square", "plus.square.on.square", "trash", "trash.slash",
+            "moon.circle", "doc.text.magnifyingglass", "power",
+        ]
+        for symbol in rowSymbols {
+            XCTAssertNotNil(NSImage(systemSymbolName: symbol, accessibilityDescription: nil),
+                            "Missing detail-row SF Symbol \(symbol)")
+        }
+    }
+
+    func testSettingsNavigationHistorySupportsAboutAndReconcilesWidgetAreas() {
+        var history = SettingsNavigationHistory()
+        history.navigate(to: .weather)
+        XCTAssertEqual(history.current, .weather)
+        history.navigate(to: .about)
+        XCTAssertEqual(history.current, .about)
+        XCTAssertEqual(history.goBack(), .weather)
+        XCTAssertEqual(history.goBack(), .general)
+        XCTAssertEqual(history.goForward(), .weather)
+        XCTAssertEqual(history.goForward(), .about)
+
+        history.navigate(to: .widgetArea(2))
+        history.reconcile(widgetAreaCount: 1)
+        XCTAssertEqual(history.current, .widgetArea(0))
+
+        history.reconcile(widgetAreaCount: 0)
+        XCTAssertEqual(history.current, .widgetRain)
+    }
+
+    @MainActor
+    func testSettingsWindowCoordinatorTracksIntentAndInvokesOpenHandler() {
+        let coordinator = SettingsWindowCoordinator.shared
+        coordinator.resetForTesting()
+        defer { coordinator.resetForTesting() }
+
+        XCTAssertFalse(coordinator.hasUserRequestedOpen)
+        var openCount = 0
+        coordinator.openWindowHandler = { openCount += 1 }
+        coordinator.openSettings()
+
+        XCTAssertTrue(coordinator.hasUserRequestedOpen)
+        XCTAssertEqual(openCount, 1)
+    }
+
+    func testHoverOpenDelayClampingAndFormatting() {
+        XCTAssertEqual(HoverOpenDelay.clamped(.nan), 0.0)
+        XCTAssertEqual(HoverOpenDelay.clamped(.infinity), 0.0)
+        XCTAssertEqual(HoverOpenDelay.clamped(-.infinity), 0.0)
+        XCTAssertEqual(HoverOpenDelay.clamped(-0.5), 0.0)
+        XCTAssertEqual(HoverOpenDelay.clamped(0.25), 0.25, accuracy: 0.0001)
+        XCTAssertEqual(HoverOpenDelay.clamped(1.5), 0.5)
+
+        XCTAssertTrue(HoverOpenDelay.isInstant(0.0))
+        XCTAssertTrue(HoverOpenDelay.isInstant(0.0005))
+        XCTAssertFalse(HoverOpenDelay.isInstant(0.05))
+        XCTAssertEqual(HoverOpenDelay.formatted(0.0), "Instant")
+        XCTAssertEqual(HoverOpenDelay.formatted(0.25), "0.25s")
+    }
+
+    func testHoverPopoverInteractionCoversInstantDelayedClickAndSheetSafety() {
+        var interaction = HoverPopoverInteraction(isEnabled: false, openDelay: 0.0)
+        XCTAssertEqual(interaction.statusItemEntered(), [])
+        XCTAssertEqual(interaction.statusItemExited(), [])
+        XCTAssertEqual(interaction.statusItemClicked(), [.cancelClose, .open])
+        XCTAssertTrue(interaction.isOpen)
+        XCTAssertEqual(interaction.statusItemClicked(), [.cancelClose, .close])
+        XCTAssertFalse(interaction.isOpen)
+
+        XCTAssertEqual(interaction.setEnabled(true), [])
+        XCTAssertEqual(interaction.statusItemEntered(), [.cancelClose, .open])
+        XCTAssertTrue(interaction.isOpen)
+        XCTAssertEqual(interaction.statusItemExited(), [.scheduleClose])
+        XCTAssertEqual(interaction.popoverEntered(), [.cancelClose])
+        XCTAssertEqual(interaction.setSheetPresented(true), [.cancelClose])
+        XCTAssertEqual(interaction.popoverExited(), [], "Sheet presentation must keep popover open")
+        XCTAssertEqual(interaction.closeTimerFired(), [])
+        XCTAssertEqual(interaction.setSheetPresented(false), [.scheduleClose])
+        XCTAssertEqual(interaction.closeTimerFired(), [.close])
+        XCTAssertFalse(interaction.isOpen)
+
+        XCTAssertEqual(interaction.setOpenDelay(0.25), [])
+        XCTAssertEqual(interaction.statusItemEntered(), [.cancelClose, .scheduleOpen])
+        XCTAssertTrue(interaction.isOpenScheduled)
+        XCTAssertFalse(interaction.isOpen)
+        XCTAssertEqual(interaction.statusItemExited(), [.cancelOpen])
+        XCTAssertFalse(interaction.isOpenScheduled)
+        XCTAssertEqual(interaction.openTimerFired(), [])
+
+        XCTAssertEqual(interaction.statusItemEntered(), [.cancelClose, .scheduleOpen])
+        XCTAssertEqual(interaction.openTimerFired(), [.open])
+        XCTAssertTrue(interaction.isOpen)
+        XCTAssertEqual(interaction.popoverDidCloseExternally(), [.cancelClose])
+        XCTAssertFalse(interaction.isOpen)
+
+        XCTAssertEqual(interaction.statusItemEntered(), [.cancelClose, .scheduleOpen])
+        XCTAssertEqual(interaction.setOpenDelay(0.0), [.cancelOpen, .open])
+        XCTAssertTrue(interaction.isOpen)
+        XCTAssertEqual(interaction.popoverDidCloseExternally(), [.cancelClose])
+
+        XCTAssertEqual(interaction.setOpenDelay(0.3), [])
+        XCTAssertEqual(interaction.statusItemEntered(), [.cancelClose, .scheduleOpen])
+        XCTAssertEqual(interaction.setEnabled(false), [.cancelClose, .cancelOpen])
+        XCTAssertFalse(interaction.isOpenScheduled)
+    }
+
+    @MainActor
+    func testShowInDockKeepsRegularPolicyAndRestoresSettingsOnPolicyToggle() async {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        var policies: [NSApplication.ActivationPolicy] = []
+        var settingsRestores = 0
+        let presence = WindowPresenceController(
+            setPolicy: { policies.append($0) },
+            restoreSettingsIfVisible: { settingsRestores += 1 }
+        )
+        let main = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        main.isReleasedWhenClosed = false
+
+        presence.track(main)
+        XCTAssertEqual(policies, [.regular])
+
+        presence.setKeepInDock(true)
+        presence.setKeepInDock(true)
+        XCTAssertEqual(policies, [.regular, .regular])
+        XCTAssertEqual(settingsRestores, 1)
+
+        main.close()
+        XCTAssertEqual(policies, [.regular, .regular], "Show in Dock must keep Dock visible when main window closes")
+
+        presence.setKeepInDock(false)
+        XCTAssertEqual(policies, [.regular, .regular, .accessory])
+        XCTAssertEqual(settingsRestores, 2)
+
+        presence.setKeepInDock(true)
+        XCTAssertEqual(policies, [.regular, .regular, .accessory, .regular])
+        XCTAssertEqual(settingsRestores, 3)
+    }
+
+    func testMenuBarAndDockPreferencesPersistCompatibly() throws {
+        let decodedDefault = try JSONDecoder().decode(Preferences.self, from: JSONEncoder().encode(Preferences()))
+        XCTAssertFalse(decodedDefault.resolvedOpenOnHover)
+        XCTAssertEqual(decodedDefault.resolvedHoverOpenDelay, 0.0)
+        XCTAssertFalse(decodedDefault.resolvedShowInDock)
+
+        var custom = Preferences()
+        custom.openOnHover = true
+        custom.hoverOpenDelay = 0.35
+        custom.showInDock = true
+        let roundTrip = try JSONDecoder().decode(Preferences.self, from: JSONEncoder().encode(custom))
+        XCTAssertTrue(roundTrip.resolvedOpenOnHover)
+        XCTAssertEqual(roundTrip.resolvedHoverOpenDelay, 0.35, accuracy: 0.0001)
+        XCTAssertTrue(roundTrip.resolvedShowInDock)
     }
 
     @MainActor
@@ -280,12 +449,198 @@ final class WindowTests: XCTestCase {
     func testWeatherPopoverUsesNativeCompactLayoutWithoutStartingWork() async {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let model = AppModel()
-        let host = NSHostingView(rootView: WeatherMenuView(model: model))
-        host.layoutSubtreeIfNeeded()
-        XCTAssertEqual(host.fittingSize.width, 360, accuracy: 1)
-        XCTAssertLessThan(host.fittingSize.height, 650)
+        let emptyHost = NSHostingView(rootView: WeatherMenuView(model: model, usesStandaloneSurface: true))
+        emptyHost.layoutSubtreeIfNeeded()
+        XCTAssertEqual(emptyHost.fittingSize.height, 78, accuracy: 2)
+        XCTAssertGreaterThan(emptyHost.fittingSize.width, 180)
+        XCTAssertLessThan(emptyHost.fittingSize.width, 420)
+
+        let base = Date(timeIntervalSince1970: 1_800_000_000)
+        let hours: [HourlyOutlook] = (1...6).map { offset in
+            let isEven = offset % 2 == 0
+            let kind: WeatherKind = isEven ? .clear : .rain
+            let symbol = offset == 6 ? "moon.stars.fill" : (isEven ? "sun.max.fill" : "cloud.rain.fill")
+            return HourlyOutlook(
+                date: base.addingTimeInterval(Double(offset) * 3600),
+                kind: kind,
+                symbolName: symbol,
+                temperatureCelsius: Double(21 - offset),
+                precipitationChance: isEven ? 0.0 : 0.65
+            )
+        }
+        let snapshot = WeatherSnapshot(
+            cityID: "51.5,-0.1",
+            observedAt: base,
+            fetchedAt: base,
+            expiresAt: base.addingTimeInterval(900),
+            kind: .partlyCloudy,
+            conditionDescription: "Partly Cloudy",
+            symbolName: "cloud.sun.fill",
+            temperatureCelsius: 19,
+            cloudCover: 0.4,
+            precipitationMillimetersPerHour: 0,
+            windMetersPerSecond: 3.5,
+            windDirectionDegrees: 180,
+            visibilityMeters: 10_000,
+            hourly: hours,
+            provider: .openMeteo
+        )
+        let populatedLight = NSHostingView(
+            rootView: WeatherMenuView(
+                model: model,
+                usesStandaloneSurface: true,
+                snapshotOverride: snapshot,
+                upcomingHoursOverride: hours
+            ).preferredColorScheme(.light)
+        )
+        populatedLight.layoutSubtreeIfNeeded()
+        XCTAssertEqual(populatedLight.fittingSize.height, 78, accuracy: 2)
+        XCTAssertGreaterThan(populatedLight.fittingSize.width, 420)
+        XCTAssertLessThan(populatedLight.fittingSize.width, 600)
+
+        let populatedDark = NSHostingView(
+            rootView: WeatherMenuView(
+                model: model,
+                usesStandaloneSurface: true,
+                snapshotOverride: snapshot,
+                upcomingHoursOverride: hours
+            ).preferredColorScheme(.dark)
+        )
+        populatedDark.layoutSubtreeIfNeeded()
+        XCTAssertEqual(populatedDark.fittingSize.height, 78, accuracy: 2)
         XCTAssertFalse(model.isFetching)
         XCTAssertFalse(model.wallpaperActive)
+    }
+
+    @MainActor
+    func testMenuBarRightClickMenuOffersSettingsWallpaperToggleAndQuit() {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        let model = AppModel()
+        var openedSettings = 0
+        var quitCalls = 0
+        let controller = WeatherMenuBarController(
+            model: model,
+            openSettings: { openedSettings += 1 },
+            openMainWindow: {},
+            quit: { quitCalls += 1 }
+        )
+
+        let activeMenu = controller.makeContextMenu(wallpaperActive: true, canResumeWallpaper: true)
+        XCTAssertEqual(activeMenu.items.count, 4)
+        XCTAssertEqual(activeMenu.items[0].title, "Open Settings")
+        XCTAssertEqual(activeMenu.items[1].title, "Remove Wallpaper")
+        XCTAssertTrue(activeMenu.items[1].isEnabled)
+        XCTAssertTrue(activeMenu.items[2].isSeparatorItem)
+        XCTAssertEqual(activeMenu.items[3].title, "Quit App")
+        XCTAssertNotNil(activeMenu.items[0].image)
+        XCTAssertNotNil(activeMenu.items[1].image)
+        XCTAssertNotNil(activeMenu.items[3].image)
+
+        let inactiveEnabledMenu = controller.makeContextMenu(wallpaperActive: false, canResumeWallpaper: true)
+        XCTAssertEqual(inactiveEnabledMenu.items[1].title, "Resume Wallpaper")
+        XCTAssertTrue(inactiveEnabledMenu.items[1].isEnabled)
+        XCTAssertNotNil(inactiveEnabledMenu.items[1].image)
+
+        let inactiveDisabledMenu = controller.makeContextMenu(wallpaperActive: false, canResumeWallpaper: false)
+        XCTAssertEqual(inactiveDisabledMenu.items[1].title, "Resume Wallpaper")
+        XCTAssertFalse(inactiveDisabledMenu.items[1].isEnabled)
+
+        activeMenu.performActionForItem(at: 0)
+        XCTAssertEqual(openedSettings, 1)
+        activeMenu.performActionForItem(at: 3)
+        XCTAssertEqual(quitCalls, 1)
+    }
+
+    @MainActor
+    func testMenuBarPanelOriginCentersAndClampsToScreenVisibleFrame() {
+        let visible = NSRect(x: 0, y: 0, width: 1440, height: 875)
+        let panelSize = NSSize(width: 540, height: 74)
+
+        let centered = WeatherMenuBarController.panelOrigin(
+            anchorRect: NSRect(x: 700, y: 875, width: 48, height: 25),
+            panelSize: panelSize,
+            screenVisibleFrame: visible
+        )
+        XCTAssertEqual(centered.x, 454)
+        XCTAssertEqual(centered.y, 795)
+
+        let rightEdge = WeatherMenuBarController.panelOrigin(
+            anchorRect: NSRect(x: 1360, y: 875, width: 48, height: 25),
+            panelSize: panelSize,
+            screenVisibleFrame: visible
+        )
+        XCTAssertEqual(rightEdge.x, 890)
+        XCTAssertEqual(rightEdge.y, 795)
+
+        let leftEdge = WeatherMenuBarController.panelOrigin(
+            anchorRect: NSRect(x: 20, y: 875, width: 48, height: 25),
+            panelSize: panelSize,
+            screenVisibleFrame: visible
+        )
+        XCTAssertEqual(leftEdge.x, 10)
+        XCTAssertEqual(leftEdge.y, 795)
+    }
+
+    func testNarrowTemperatureFormattingOmitsUnitLetter() {
+        let formatted = WeatherFormatting.narrowTemperature(19)
+        XCTAssertTrue(formatted.contains("°"))
+        XCTAssertFalse(formatted.contains("C"))
+        XCTAssertFalse(formatted.contains("F"))
+    }
+
+    func testTimeFormatPreferenceFormats12HourAnd24HourAndPersistsCompatibly() throws {
+        let utc = TimeZone(secondsFromGMT: 0)!
+        var components = DateComponents(calendar: Calendar(identifier: .gregorian), timeZone: utc)
+        components.year = 2026; components.month = 6; components.day = 15
+        components.hour = 14; components.minute = 30
+        let afternoon = try XCTUnwrap(components.date)
+        components.hour = 0; components.minute = 0
+        let midnight = try XCTUnwrap(components.date)
+
+        XCTAssertEqual(WeatherFormatting.hour(afternoon, zone: utc, format: .twelveHour), "2 PM")
+        XCTAssertEqual(WeatherFormatting.hour(afternoon, zone: utc, format: .twentyFourHour), "14:00")
+        XCTAssertEqual(WeatherFormatting.time(afternoon, zone: utc, format: .twelveHour), "2:30 PM")
+        XCTAssertEqual(WeatherFormatting.time(afternoon, zone: utc, format: .twentyFourHour), "14:30")
+        XCTAssertEqual(WeatherFormatting.hour(midnight, zone: utc, format: .twelveHour), "12 AM")
+        XCTAssertEqual(WeatherFormatting.hour(midnight, zone: utc, format: .twentyFourHour), "00:00")
+
+        var prefs = try JSONDecoder().decode(Preferences.self, from: JSONEncoder().encode(Preferences()))
+        XCTAssertNil(prefs.timeFormat)
+        prefs.timeFormat = .twelveHour
+        let restored = try JSONDecoder().decode(Preferences.self, from: JSONEncoder().encode(prefs))
+        XCTAssertEqual(restored.timeFormat, .twelveHour)
+    }
+
+    func testLiquidGlassTemperatureOutlineStaysCompactAndNonEmpty() {
+        for sample in ["16°C", "-4°C", "102°F"] {
+            let outline = LiquidGlassGlyphOutline(text: sample, fontSize: 84, weight: .bold)
+            XCTAssertFalse(outline.path.isEmpty)
+            XCTAssertGreaterThan(outline.size.width, 100)
+            XCTAssertGreaterThan(outline.size.height, 45)
+            XCTAssertLessThanOrEqual(outline.size.height, 84)
+        }
+    }
+
+    @MainActor
+    func testMenuBarDismissCheckIgnoresStatusItemAndPanelClicks() {
+        let statusButton = NSRect(x: 1320, y: 875, width: 52, height: 25)
+        let panel = NSRect(x: 890, y: 795, width: 540, height: 74)
+
+        XCTAssertFalse(WeatherMenuBarController.shouldDismissForClick(
+            at: NSPoint(x: 1345, y: 886),
+            statusButtonFrame: statusButton,
+            panelFrame: panel
+        ))
+        XCTAssertFalse(WeatherMenuBarController.shouldDismissForClick(
+            at: NSPoint(x: 960, y: 830),
+            statusButtonFrame: statusButton,
+            panelFrame: panel
+        ))
+        XCTAssertTrue(WeatherMenuBarController.shouldDismissForClick(
+            at: NSPoint(x: 500, y: 400),
+            statusButtonFrame: statusButton,
+            panelFrame: panel
+        ))
     }
 
     @MainActor

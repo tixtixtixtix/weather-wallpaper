@@ -11,6 +11,18 @@ enum NotchHazeLayout: String, Codable, CaseIterable, Identifiable {
     var title: String { self == .compact ? "Compact" : "Expanded" }
 }
 
+enum TimeFormatPreference: String, Codable, CaseIterable, Identifiable {
+    case system, twelveHour, twentyFourHour
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .system: "System"
+        case .twelveHour: "AM/PM"
+        case .twentyFourHour: "24-Hour"
+        }
+    }
+}
+
 struct NotchHazeConfiguration: Codable, Equatable {
     var enabled = true
     var layout = NotchHazeLayout.expanded
@@ -72,6 +84,16 @@ struct Preferences: Codable {
     var widgetRainAreas: [WidgetRainArea]?
     // Missing on older preferences; use the default moonlit desktop haze.
     var notchHaze: NotchHazeConfiguration?
+    // Missing on older preferences; follow the system time format.
+    var timeFormat: TimeFormatPreference?
+    // Optional menu-bar and Dock behavior preferences; nil keeps defaults.
+    var openOnHover: Bool?
+    var hoverOpenDelay: Double?
+    var showInDock: Bool?
+
+    var resolvedOpenOnHover: Bool { openOnHover ?? false }
+    var resolvedHoverOpenDelay: Double { HoverOpenDelay.clamped(hoverOpenDelay ?? HoverOpenDelay.defaultDelay) }
+    var resolvedShowInDock: Bool { showInDock ?? false }
 
     // Read the original single-area preference without rewriting user settings.
     var resolvedWidgetRainAreas: [WidgetRainArea] {
