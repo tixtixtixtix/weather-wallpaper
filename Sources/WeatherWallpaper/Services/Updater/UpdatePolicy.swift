@@ -19,7 +19,7 @@ enum UpdatePolicy {
     ///   configured, the detached Ed25519 signature is verified in addition.
     /// - When the running app is ad-hoc signed (no Team ID), this embedded Ed25519 public key is
     ///   mandatory; if `nil`, the updater fails closed and offers a link to GitHub Releases.
-    static let embeddedEd25519PublicKeyBase64: String? = nil
+    static let embeddedEd25519PublicKeyBase64: String? = "IMN+FuuCxC/pyFSL31ZlbXU5cwlJfg7MapWKKzRA1Wk="
 
     static let latestReleaseEndpoint = URL(
         string: "https://api.github.com/repos/tixtixtixtix/weather-wallpaper/releases/latest"

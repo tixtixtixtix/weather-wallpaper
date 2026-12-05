@@ -6,3 +6,5 @@ xcuserdata/
 .swiftpm/
 .backups/
 dist/
+*.key
+release-ed25519*

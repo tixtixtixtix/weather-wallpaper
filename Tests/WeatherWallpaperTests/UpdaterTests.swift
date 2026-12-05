@@ -1538,6 +1538,13 @@ final class UpdaterTests: XCTestCase {
         )
     }
 
+    func testEmbeddedEd25519ReleasePublicKeyIsValid32ByteCurve25519Key() throws {
+        let raw = try XCTUnwrap(UpdatePolicy.embeddedEd25519PublicKeyBase64)
+        let bytes = try XCTUnwrap(Data(base64Encoded: raw.trimmingCharacters(in: .whitespacesAndNewlines)))
+        XCTAssertEqual(bytes.count, 32)
+        _ = try Curve25519.Signing.PublicKey(rawRepresentation: bytes)
+    }
+
     // MARK: - Helpers
 
     private func makeTempDir() throws -> URL {
