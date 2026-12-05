@@ -11,6 +11,7 @@ final class WindowPresenceController: NSObject {
     private var keepInDock = false
     private var isMainWindowVisible = false
     var openMainWindowHandler: (() -> Bool)?
+    var onDidEnterRegularPolicy: (@MainActor () -> Void)?
 
     init(
         setPolicy: @escaping @MainActor (NSApplication.ActivationPolicy) -> Void = { NSApp.setActivationPolicy($0) },
@@ -34,23 +35,23 @@ final class WindowPresenceController: NSObject {
                                                name: NSWindow.willCloseNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(mainWindowShown),
                                                name: NSWindow.didBecomeMainNotification, object: window)
-        setPolicy(.regular)
+        applyPolicy(.regular)
     }
 
     func setKeepInDock(_ wantsDock: Bool) {
         guard keepInDock != wantsDock else { return }
         keepInDock = wantsDock
         if wantsDock {
-            setPolicy(.regular)
+            applyPolicy(.regular)
             restoreSettingsIfVisible()
         } else if !isMainWindowVisible {
-            setPolicy(.accessory)
+            applyPolicy(.accessory)
             restoreSettingsIfVisible()
         }
     }
 
     func openMainWindow() {
-        setPolicy(.regular)
+        applyPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         if let openMainWindowHandler, openMainWindowHandler() {
             // Opened via registered SwiftUI openWindow closure.
@@ -70,14 +71,21 @@ final class WindowPresenceController: NSObject {
     @objc private func mainWindowClosed(_ notification: Notification) {
         isMainWindowVisible = false
         if !keepInDock {
-            setPolicy(.accessory)
+            applyPolicy(.accessory)
             restoreSettingsIfVisible()
         }
     }
 
     @objc private func mainWindowShown(_ notification: Notification) {
         isMainWindowVisible = true
-        setPolicy(.regular)
+        applyPolicy(.regular)
+    }
+
+    private func applyPolicy(_ policy: NSApplication.ActivationPolicy) {
+        setPolicy(policy)
+        if policy == .regular {
+            onDidEnterRegularPolicy?()
+        }
     }
 
     @discardableResult

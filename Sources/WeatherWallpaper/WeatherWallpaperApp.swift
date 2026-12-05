@@ -1,5 +1,4 @@
 import AppKit
-import Combine
 import SwiftUI
 
 @MainActor
@@ -8,8 +7,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     let model = AppModel()
     let windowPresence = WindowPresenceController()
+    let appIconController = AppIconController()
     private var menuBarController: WeatherMenuBarController?
-    private var preferencesCancellable: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         ProcessInfo.processInfo.disableAutomaticTermination(Self.automaticTerminationReason)
@@ -20,12 +19,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             show()
             return true
         }
-        preferencesCancellable = model.$preferences.sink { [weak self] preferences in
-            Task { @MainActor [weak self] in
-                self?.windowPresence.setKeepInDock(preferences.resolvedShowInDock)
-            }
+        windowPresence.onDidEnterRegularPolicy = { [weak self] in
+            self?.appIconController.reapplyForDockVisibility()
         }
-        model.start()
+        model.onShowInDockChanged = { [weak self] showInDock in
+            self?.windowPresence.setKeepInDock(showInDock)
+        }
+        model.onAppIconKeyChanged = { [weak self] key in
+            self?.appIconController.apply(key: key)
+        }
+        model.showUpdateWindow = { [weak self] in
+            self?.openUpdateWindow()
+        }
+        model.updateManager.onPrepareForRelaunch = { [weak self] in
+            self?.prepareForUpdateRelaunch()
+        }
+        // Install the menu bar status item before Metal initialization so it appears immediately.
         let menuBar = WeatherMenuBarController(
             model: model,
             openSettings: { [weak self] in self?.openSettingsWindow() },
@@ -33,6 +42,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         menuBar.start()
         menuBarController = menuBar
+        model.start()
+        appIconController.apply(key: model.activeAppIconKey)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -44,8 +55,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        preferencesCancellable?.cancel()
-        preferencesCancellable = nil
+        model.onShowInDockChanged = nil
+        model.onAppIconKeyChanged = nil
         menuBarController?.stop()
         menuBarController = nil
         model.stop()
@@ -58,6 +69,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         SettingsWindowCoordinator.shared.openSettings()
+    }
+
+    private func openUpdateWindow() {
+        UpdateWindowCoordinator.shared.openUpdateWindow()
+    }
+
+    private func prepareForUpdateRelaunch() {
+        menuBarController?.stop()
+        menuBarController = nil
+        model.stop()
     }
 }
 
@@ -87,6 +108,13 @@ private struct WeatherWallpaperModernApp: App {
         .windowResizability(.contentMinSize)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
+
+        Window("Software Update", id: UpdateWindow.id) {
+            SoftwareUpdateView(model: delegate.model, updater: delegate.model.updateManager)
+        }
+        .windowResizability(.contentSize)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
     }
 }
 
@@ -102,6 +130,11 @@ private struct WeatherWallpaperLegacyApp: App {
         .windowToolbarStyle(.unified(showsTitle: false))
         .defaultSize(width: 720, height: 580)
         .windowResizability(.contentMinSize)
+
+        Window("Software Update", id: UpdateWindow.id) {
+            SoftwareUpdateView(model: delegate.model, updater: delegate.model.updateManager)
+        }
+        .windowResizability(.contentSize)
     }
 }
 
@@ -116,14 +149,21 @@ private struct MainPreviewScene: Scene {
         .windowToolbarStyle(.unified)
         .defaultSize(width: 1060, height: 740)
         .windowResizability(.contentMinSize)
-        .commands { WallpaperCommands() }
+        .commands { WallpaperCommands(model: delegate.model) }
     }
 }
 
 private struct WallpaperCommands: Commands {
+    let model: AppModel
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button("Check for Updates…") {
+                UpdateWindowCoordinator.shared.openUpdateWindow(using: openWindow)
+                model.checkForUpdatesManually()
+            }
+        }
         CommandGroup(replacing: .newItem) {
             Button("Show Weather Wallpaper") { WindowPresenceController.showMainWindow(using: openWindow) }
                 .keyboardShortcut("0", modifiers: .command)

@@ -5,7 +5,7 @@ import WeatherCore
 /// A compact horizontal weather capsule for the menu bar; shares the app's cache and refresh schedule.
 /// No animated sky, location polling, or additional weather requests while open.
 struct WeatherMenuView: View {
-    @ObservedObject var model: AppModel
+    let model: AppModel
     var onOpenMainWindow: () -> Void = {}
     var usesStandaloneSurface: Bool = false
     var snapshotOverride: WeatherSnapshot? = nil

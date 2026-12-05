@@ -94,7 +94,11 @@ struct SettingsPageHeader: View {
                     size: 48,
                     dimmed: dimmed
                 )
-                .shadow(color: .black.opacity(0.28), radius: 6, y: 2)
+                .background(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(Color.black.opacity(0.001))
+                        .shadow(color: .black.opacity(0.28), radius: 6, y: 2)
+                )
                 Text(title)
                     .font(.title3.bold())
             }
@@ -140,6 +144,75 @@ struct SettingsValueText: View {
             .monospacedDigit()
             .foregroundStyle(isEnabled ? .secondary : .tertiary)
             .frame(width: width, alignment: .trailing)
+    }
+}
+
+/// Renders a static pre-rendered app icon squircle (no live animation) for Settings previews
+/// and the About pane, falling back gracefully when asset catalogs are unavailable.
+struct AppIconPreviewImage: View {
+    let key: AppIconKey
+    let size: CGFloat
+
+    var body: some View {
+        Group {
+            if let image = AppIconController.resolvedAssetImage(named: key.assetName) {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+            } else if let fallback = NSApp?.applicationIconImage {
+                Image(nsImage: fallback)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+            } else {
+                Image(systemName: "cloud.sun.fill")
+                    .font(.system(size: size * 0.56, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Native macOS System Settings-style tile button for choosing a static app icon.
+struct AppIconChoiceButton: View {
+    let icon: StaticAppIcon
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                ZStack {
+                    AppIconPreviewImage(key: .static(icon), size: 48)
+                        .background(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .fill(Color.black.opacity(0.001))
+                                .shadow(color: .black.opacity(0.24), radius: 5, y: 2)
+                        )
+                    if isSelected {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(Color.accentColor, lineWidth: 2.5)
+                            .frame(width: 56, height: 56)
+                    }
+                }
+                .frame(width: 58, height: 58)
+
+                Text(icon.title)
+                    .font(.caption.weight(isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(icon.title)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
 }
 

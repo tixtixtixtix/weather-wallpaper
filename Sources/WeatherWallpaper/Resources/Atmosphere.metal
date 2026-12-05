@@ -49,9 +49,10 @@ kernel void makeAtmosphereNoise(texture3d<float, access::write> output [[texture
         nearest = min(nearest, length(offset + point - f));
     }
     float billow = 1 - saturate(nearest * 0.88);
-    float low = periodicNoise(uv * 8, 8) * 0.57 + periodicNoise(uv * 16, 16) * 0.28
-        + periodicNoise(uv * 32, 32) * 0.15;
-    float detail = periodicNoise(uv * 16, 16) * 0.60 + periodicNoise(uv * 32, 32) * 0.40;
+    float n16 = periodicNoise(uv * 16, 16);
+    float n32 = periodicNoise(uv * 32, 32);
+    float low = periodicNoise(uv * 8, 8) * 0.57 + n16 * 0.28 + n32 * 0.15;
+    float detail = n16 * 0.60 + n32 * 0.40;
     output.write(float4(low * 0.45 + billow * 0.55, detail, 0, 1), id);
 }
 
@@ -774,6 +775,7 @@ fragment float4 atmosphereEmission(SolarAtmosphereVertex in [[stage_in]], consta
     // Concentrate exposure in the center instead of a giant uniformly white veil.
     // Existing reduced-resolution blur supplies the soft component of the rays.
     float r2 = dot(delta,delta);
+    if (r2 > 0.46 * 0.46) return float4(0);
     float core = exp(-r2/(0.020*0.020))*18;
     float glow = exp(-r2/(0.055*0.055))*2.6 + exp(-r2/(0.150*0.150))*0.30;
     float3 tint = solarGlareTintV2(sqrt(r2),u);
@@ -960,15 +962,17 @@ fragment float4 atmosphereComposite(SolarAtmosphereVertex in [[stage_in]], const
     }
     if (u.options.w > 0.5) {
         float visibility = in.sunVisibility;
-        if (visibility > 0 || u.lightning.z > 0.001) {
+        bool hasLightning = u.lightning.z > 0.001;
+        float2 solarDelta = visibility > 0 ? solarOpticalDeltaV2(uv,u) : float2(0);
+        float solarR2 = visibility > 0 ? dot(solarDelta,solarDelta) : 1.0;
+        if (hasLightning || (visibility > 0 && (u.rendering.z >= 1.5 || solarR2 < 0.48 * 0.48))) {
             sky += bloom.sample(atmosphereSampler,uv).rgb * 0.48;
         }
         if (visibility > 0) {
             // Keep a slender feathered blade inside the same final pass, so the
             // bloom blur cannot turn all six rays back into chunky hazy prongs.
-            float2 delta = solarOpticalDeltaV2(uv,u);
-            if (dot(delta,delta) < 0.21*0.21) {
-                sky += solarGlareTintV2(length(delta),u)*solarDiffractionV2(delta,u)*(0.25*visibility);
+            if (solarR2 < 0.21*0.21) {
+                sky += solarGlareTintV2(sqrt(solarR2),u)*solarDiffractionV2(solarDelta,u)*(0.25*visibility);
             }
             sky += lensFlareV2(uv,u,visibility);
         }

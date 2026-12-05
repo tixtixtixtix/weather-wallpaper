@@ -90,10 +90,50 @@ struct Preferences: Codable {
     var openOnHover: Bool?
     var hoverOpenDelay: Double?
     var showInDock: Bool?
+    // Optional app icon preferences; nil defaults to dynamic icon enabled and Partly Cloudy static icon.
+    var dynamicIconEnabled: Bool?
+    var staticAppIcon: StaticAppIcon?
+    // Optional software update preferences; nil keeps defaults. Never stores update URLs or trust overrides.
+    var automaticUpdateChecks: Bool?
+    var includePrereleaseUpdates: Bool?
+    var skippedUpdateVersion: String?
+    var lastUpdateCheckDate: Date?
 
     var resolvedOpenOnHover: Bool { openOnHover ?? false }
     var resolvedHoverOpenDelay: Double { HoverOpenDelay.clamped(hoverOpenDelay ?? HoverOpenDelay.defaultDelay) }
     var resolvedShowInDock: Bool { showInDock ?? false }
+    var resolvedDynamicIconEnabled: Bool { dynamicIconEnabled ?? true }
+    var resolvedStaticAppIcon: StaticAppIcon { staticAppIcon ?? .partlyCloudy }
+    var resolvedAutomaticUpdateChecks: Bool { automaticUpdateChecks ?? true }
+    var resolvedIncludePrereleaseUpdates: Bool { includePrereleaseUpdates ?? false }
+    var isPreviewWallpaperApplied: Bool { wallpaperEnabled && wallpaperSource == .preview }
+    /// Dynamic app icons are overridden off while a manual preview scene is applied as wallpaper.
+    var effectiveDynamicIconEnabled: Bool { !isPreviewWallpaperApplied && resolvedDynamicIconEnabled }
+
+    mutating func applyPreviewWallpaper(
+        kind: WeatherKind,
+        time: PreviewTime,
+        moonPhase: PreviewMoonPhase,
+        cloudGenus: CloudGenus?,
+        cloudDevelopment: CloudDevelopment?
+    ) {
+        wallpaperSource = .preview
+        appliedKind = kind
+        appliedTime = time
+        appliedMoonPhase = moonPhase
+        appliedCloudGenus = cloudGenus
+        appliedCloudDevelopment = cloudDevelopment
+        wallpaperEnabled = true
+        // Applying a manual preview scene overrides and turns off dynamic icons.
+        dynamicIconEnabled = false
+    }
+
+    mutating func resumeWallpaperState() {
+        wallpaperEnabled = true
+        if wallpaperSource == .preview {
+            dynamicIconEnabled = false
+        }
+    }
 
     // Read the original single-area preference without rewriting user settings.
     var resolvedWidgetRainAreas: [WidgetRainArea] {

@@ -1,6 +1,6 @@
-import Combine
 import CoreLocation
 import MapKit
+import Observation
 import WeatherCore
 
 struct CitySearchResult: Identifiable {
@@ -14,16 +14,17 @@ struct CitySearchResult: Identifiable {
 }
 
 @MainActor
-final class CitySearchModel: ObservableObject {
-    @Published var query = "" { didSet { scheduleSearch() } }
-    @Published private(set) var results: [CitySearchResult] = []
-    @Published private(set) var isSearching = false
-    @Published private(set) var isResolving = false
-    @Published private(set) var message: String?
+@Observable
+final class CitySearchModel {
+    var query = "" { didSet { scheduleSearch() } }
+    private(set) var results: [CitySearchResult] = []
+    private(set) var isSearching = false
+    private(set) var isResolving = false
+    private(set) var message: String?
 
-    private var task: Task<Void, Never>?
-    private var search: MKLocalSearch?
-    private let geocoder = CLGeocoder()
+    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var search: MKLocalSearch?
+    @ObservationIgnored private let geocoder = CLGeocoder()
 
     private func scheduleSearch() {
         task?.cancel()

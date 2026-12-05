@@ -37,4 +37,25 @@ public struct MeteorAppearance: Equatable, Sendable {
             trainLength: min(0.085, travel * 0.65), intensity: envelope * (0.50 + magnitude * 0.35),
             speed: (0.43 + variation * 0.08) / Float(duration))
     }
+
+    /// Returns true if a meteor is currently visible or about to ignite within `leadTime` seconds,
+    /// allowing the display link to stay at a low cadence between meteor cycles and ramp up cleanly.
+    public static func isActiveOrImminent(at seconds: TimeInterval, speed: Float = 1, leadTime: TimeInterval = 0.28) -> Bool {
+        guard seconds.isFinite, seconds >= 0 else { return false }
+        let multiplier = speed.isFinite ? max(0.25, min(2.5, speed)) : 1
+        let duration = Double(0.65 / multiplier)
+        let currentCycle = floor(seconds / 7)
+        for cycle in [currentCycle, currentCycle + 1] {
+            guard cycle >= 0 else { continue }
+            var seed = UInt64(cycle.truncatingRemainder(dividingBy: 1_000_000)) &+ 91
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            let occurs = Float((seed >> 40) & 0xffffff) / Float(0xffffff)
+            guard occurs < 0.72 else { continue }
+            let start = cycle * 7 + 0.18
+            if seconds >= start - leadTime && seconds < start + duration {
+                return true
+            }
+        }
+        return false
+    }
 }

@@ -1,5 +1,4 @@
 import AppKit
-import Combine
 import SwiftUI
 import WeatherCore
 
@@ -19,6 +18,9 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
     private var panel: WeatherWidgetPanel?
     private var containerView: WeatherPillContainerView?
     private var hostingView: NSHostingView<WeatherMenuView>?
+    private var contextMenuPanel: WeatherWidgetPanel?
+    private var contextMenuContainerView: WeatherPillContainerView?
+    private var contextMenuHostingView: NSHostingView<WeatherContextMenuView>?
     private var activeContextMenu: NSMenu?
 
     private var interaction: HoverPopoverInteraction
@@ -27,13 +29,26 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
     private var pendingOpenWork: DispatchWorkItem?
     private var pendingCloseWork: DispatchWorkItem?
 
-    private var cancellables: Set<AnyCancellable> = []
+    private struct StatusButtonState: Equatable {
+        let symbolName: String
+        let tempText: String?
+        let isStale: Bool
+        let accessibilityLabel: String
+    }
+
+    private var menuBarUpdateScheduled = false
+    private var lastStatusButtonState: StatusButtonState?
     private var localMonitor: Any?
     private var globalMonitor: Any?
     private var workspaceObservers: [(NotificationCenter, NSObjectProtocol)] = []
     private var isPanelOpen = false
+    private var isContextMenuOpen = false
     private var transitionGeneration = 0
+    private var contextMenuTransitionGeneration = 0
+    private var dismissMonitorGeneration = 0
+    private var lastOpeningEventTimestamp: TimeInterval?
     private var currentPillSize = NSSize(width: 320, height: 78)
+    private var currentContextMenuSize = NSSize(width: 192, height: 112)
 
     /// Transparent breathing room around the capsule inside the borderless panel so
     /// native spring scale/overshoot animations never clip at the window bounds.
@@ -82,7 +97,11 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
         cancelPendingOpen()
         cancelPendingClose()
         closePanel(animated: false)
-        cancellables.removeAll()
+        closeContextMenu(animated: false)
+        model.onMenuBarStateChanged = nil
+        model.onHoverPreferenceChanged = nil
+        menuBarUpdateScheduled = false
+        lastStatusButtonState = nil
         if let button = statusItem?.button, let area = buttonTrackingArea {
             button.removeTrackingArea(area)
         }
@@ -97,30 +116,74 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
         panel = nil
         containerView = nil
         hostingView = nil
+        contextMenuPanel?.close()
+        contextMenuPanel = nil
+        contextMenuContainerView = nil
+        contextMenuHostingView = nil
     }
 
     // MARK: - Click & Hover Routing
 
+    enum StatusButtonClickKind: Equatable {
+        case primary
+        case secondary
+        case ignore
+    }
+
+    /// Classifies status-button action events. With `sendAction(on: [.leftMouseUp, .rightMouseDown])`,
+    /// AppKit can deliver a trailing `.rightMouseUp` action after `.rightMouseDown` when the handler
+    /// does not block in a modal `NSMenu` loop; ignore `.rightMouseUp` so releasing the button never
+    /// immediately dismisses the popup that `.rightMouseDown` just opened.
+    static func classifyStatusButtonClick(
+        type: NSEvent.EventType?,
+        modifierFlags: NSEvent.ModifierFlags
+    ) -> StatusButtonClickKind {
+        switch type {
+        case .rightMouseUp:
+            return .ignore
+        case .rightMouseDown:
+            return .secondary
+        case .leftMouseDown, .leftMouseUp:
+            return modifierFlags.contains(.control) ? .secondary : .primary
+        default:
+            return .primary
+        }
+    }
+
     @objc private func handleStatusButtonClick(_ sender: NSStatusBarButton) {
         let event = NSApp.currentEvent
-        let isSecondary = event?.type == .rightMouseDown
-            || event?.type == .rightMouseUp
-            || ((event?.type == .leftMouseDown || event?.type == .leftMouseUp)
-                && event?.modifierFlags.contains(.control) == true)
+        let kind = Self.classifyStatusButtonClick(
+            type: event?.type,
+            modifierFlags: event?.modifierFlags ?? []
+        )
 
-        if isSecondary {
+        switch kind {
+        case .ignore:
+            return
+        case .secondary:
             cancelPendingOpen()
             cancelPendingClose()
-            closePanel(animated: false)
-            presentContextMenu()
-        } else {
+            if isContextMenuOpen {
+                if let timestamp = event?.timestamp, timestamp == lastOpeningEventTimestamp {
+                    return
+                }
+                closeContextMenu(animated: true)
+                closePanel(animated: true)
+            } else {
+                closePanel(animated: false)
+                presentContextMenu()
+            }
+        case .primary:
+            if isContextMenuOpen {
+                closeContextMenu(animated: false)
+            }
             execute(interaction.statusItemClicked())
         }
     }
 
     @objc(mouseEntered:)
     func mouseEntered(with event: NSEvent) {
-        guard activeContextMenu == nil else { return }
+        guard activeContextMenu == nil, !isContextMenuOpen else { return }
         execute(interaction.statusItemEntered())
     }
 
@@ -209,7 +272,7 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
         let settingsItem = NSMenuItem(
             title: "Open Settings",
             action: #selector(handleOpenSettings),
-            keyEquivalent: ","
+            keyEquivalent: ""
         )
         settingsItem.target = self
         settingsItem.image = NSImage(systemSymbolName: "gear", accessibilityDescription: nil)
@@ -241,7 +304,7 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
         let quitItem = NSMenuItem(
             title: "Quit App",
             action: #selector(handleQuitApp),
-            keyEquivalent: "q"
+            keyEquivalent: ""
         )
         quitItem.target = self
         quitItem.image = NSImage(systemSymbolName: "power", accessibilityDescription: nil)
@@ -250,16 +313,99 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
         return menu
     }
 
+    private func ensureContextMenuPanel() -> WeatherWidgetPanel {
+        if let contextMenuPanel { return contextMenuPanel }
+
+        let rootView = WeatherContextMenuView(
+            model: model,
+            onOpenSettings: { [weak self] in self?.handleOpenSettings() },
+            onToggleWallpaper: { [weak self] in
+                self?.closeContextMenu(animated: true)
+                self?.handleWallpaperToggle()
+            },
+            onQuitApp: { [weak self] in self?.handleQuitApp() }
+        )
+        let hosting = NSHostingView(rootView: rootView)
+        hosting.sizingOptions = [.intrinsicContentSize]
+
+        let container = WeatherPillContainerView(
+            hostedView: hosting,
+            stageInsets: Self.stageInsets,
+            cornerStyle: .roundedRect(16),
+            onMouseEntered: nil,
+            onMouseExited: nil
+        )
+        let newPanel = WeatherWidgetPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 268, height: 146),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        newPanel.isOpaque = false
+        newPanel.backgroundColor = .clear
+        newPanel.hasShadow = false
+        newPanel.level = .popUpMenu
+        newPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        newPanel.hidesOnDeactivate = false
+        newPanel.isMovable = false
+        newPanel.isRestorable = false
+        newPanel.isReleasedWhenClosed = false
+        newPanel.allowsToolTipsWhenApplicationIsInactive = true
+        newPanel.acceptsMouseMovedEvents = true
+        newPanel.contentView = container
+        newPanel.onSecondaryClick = { [weak self] in
+            self?.closeContextMenu(animated: true)
+        }
+
+        contextMenuHostingView = hosting
+        contextMenuContainerView = container
+        contextMenuPanel = newPanel
+        return newPanel
+    }
+
     private func presentContextMenu() {
-        guard let statusItem, let button = statusItem.button else { return }
-        let menu = makeContextMenu()
-        menu.delegate = self
-        activeContextMenu = menu
-        statusItem.menu = menu
-        button.performClick(nil)
-        // Safety cleanup in case menu tracking finishes without invoking menuDidClose.
-        if statusItem.menu === menu {
-            statusItem.menu = nil
+        guard !isContextMenuOpen, let button = statusItem?.button else { return }
+        let menuPanel = ensureContextMenuPanel()
+        positionContextMenuPanel(menuPanel, relativeTo: button)
+
+        contextMenuTransitionGeneration += 1
+        lastOpeningEventTimestamp = NSApp.currentEvent?.timestamp
+        isContextMenuOpen = true
+        syncButtonHighlight()
+        syncDismissMonitors(deferInstall: true)
+
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        menuPanel.alphaValue = 1
+        menuPanel.orderFrontRegardless()
+        contextMenuContainerView?.animateIn(reduceMotion: reduceMotion)
+        DispatchQueue.main.async { [weak self] in
+            self?.syncButtonHighlight()
+        }
+    }
+
+    func closeContextMenu(animated: Bool) {
+        guard isContextMenuOpen else { return }
+        isContextMenuOpen = false
+        contextMenuTransitionGeneration += 1
+        let generation = contextMenuTransitionGeneration
+        syncDismissMonitors()
+        syncButtonHighlight()
+
+        guard let contextMenuPanel else { return }
+        let shouldAnimate = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if shouldAnimate, let contextMenuContainerView {
+            contextMenuContainerView.animateOut { [weak self, weak contextMenuPanel, weak contextMenuContainerView] in
+                Task { @MainActor in
+                    guard let self,
+                          self.contextMenuTransitionGeneration == generation,
+                          !self.isContextMenuOpen else { return }
+                    contextMenuPanel?.orderOut(nil)
+                    contextMenuContainerView?.resetPresentation()
+                }
+            }
+        } else {
+            contextMenuPanel.orderOut(nil)
+            contextMenuContainerView?.resetPresentation()
         }
     }
 
@@ -274,6 +420,7 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func handleOpenSettings() {
         closePanel(animated: false)
+        closeContextMenu(animated: false)
         openSettingsHandler()
     }
 
@@ -287,6 +434,7 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
 
     @objc private func handleQuitApp() {
         closePanel(animated: false)
+        closeContextMenu(animated: false)
         quitHandler()
     }
 
@@ -309,6 +457,7 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
         let container = WeatherPillContainerView(
             hostedView: hosting,
             stageInsets: Self.stageInsets,
+            cornerStyle: .capsule,
             onMouseEntered: { [weak self] in
                 guard let self else { return }
                 self.execute(self.interaction.popoverEntered())
@@ -353,13 +502,17 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
 
     private func openPanel() {
         guard !isPanelOpen, let button = statusItem?.button else { return }
+        if isContextMenuOpen {
+            closeContextMenu(animated: false)
+        }
         let panel = ensurePanel()
         positionPanel(panel, relativeTo: button)
 
         transitionGeneration += 1
+        lastOpeningEventTimestamp = NSApp.currentEvent?.timestamp
         isPanelOpen = true
-        button.highlight(true)
-        installDismissMonitors()
+        syncButtonHighlight()
+        syncDismissMonitors(deferInstall: true)
 
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         panel.alphaValue = 1
@@ -375,8 +528,8 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
         isPanelOpen = false
         transitionGeneration += 1
         let generation = transitionGeneration
-        removeDismissMonitors()
-        statusItem?.button?.highlight(false)
+        syncDismissMonitors()
+        syncButtonHighlight()
 
         guard let panel else { return }
         let shouldAnimate = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -394,6 +547,10 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
         }
     }
 
+    private func syncButtonHighlight() {
+        statusItem?.button?.highlight(isPanelOpen || isContextMenuOpen)
+    }
+
     private func positionPanel(_ panel: WeatherWidgetPanel, relativeTo button: NSStatusBarButton) {
         guard let hostingView else { return }
         hostingView.layoutSubtreeIfNeeded()
@@ -403,7 +560,28 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
             height: max(78, ceil(fittingSize.height))
         )
         currentPillSize = pillSize
+        positionFloatingPanel(panel, contentSize: pillSize, relativeTo: button)
+        containerView?.updateMaskAndCornerRadius()
+    }
 
+    private func positionContextMenuPanel(_ panel: WeatherWidgetPanel, relativeTo button: NSStatusBarButton) {
+        guard let contextMenuHostingView else { return }
+        contextMenuHostingView.layoutSubtreeIfNeeded()
+        let fittingSize = contextMenuHostingView.fittingSize
+        let menuSize = NSSize(
+            width: max(186, ceil(fittingSize.width)),
+            height: max(84, ceil(fittingSize.height))
+        )
+        currentContextMenuSize = menuSize
+        positionFloatingPanel(panel, contentSize: menuSize, relativeTo: button)
+        contextMenuContainerView?.updateMaskAndCornerRadius()
+    }
+
+    private func positionFloatingPanel(
+        _ panel: WeatherWidgetPanel,
+        contentSize: NSSize,
+        relativeTo button: NSStatusBarButton
+    ) {
         let anchorRect: NSRect
         if let buttonWindow = button.window {
             let rectInWindow = button.convert(button.bounds, to: nil)
@@ -420,19 +598,18 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
             ?? NSScreen.screens.first
         let visibleFrame = targetScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
-        let pillOrigin = Self.panelOrigin(
+        let origin = Self.panelOrigin(
             anchorRect: anchorRect,
-            panelSize: pillSize,
+            panelSize: contentSize,
             screenVisibleFrame: visibleFrame
         )
         let windowFrame = NSRect(
-            x: pillOrigin.x - Self.stageInsets.left,
-            y: pillOrigin.y - Self.stageInsets.bottom,
-            width: pillSize.width + Self.stageInsets.left + Self.stageInsets.right,
-            height: pillSize.height + Self.stageInsets.top + Self.stageInsets.bottom
+            x: origin.x - Self.stageInsets.left,
+            y: origin.y - Self.stageInsets.bottom,
+            width: contentSize.width + Self.stageInsets.left + Self.stageInsets.right,
+            height: contentSize.height + Self.stageInsets.top + Self.stageInsets.bottom
         )
         panel.setFrame(windowFrame, display: true)
-        containerView?.updateMaskAndCornerRadius()
     }
 
     /// Computes a screen-clamped origin for the floating pill directly beneath the status item.
@@ -485,7 +662,7 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
     }
 
     private func currentVisualPillScreenFrame() -> NSRect? {
-        guard let panel else { return nil }
+        guard isPanelOpen, let panel else { return nil }
         return NSRect(
             x: panel.frame.minX + Self.stageInsets.left,
             y: panel.frame.minY + Self.stageInsets.bottom,
@@ -494,40 +671,86 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
         )
     }
 
+    private func currentVisualContextMenuScreenFrame() -> NSRect? {
+        guard isContextMenuOpen, let contextMenuPanel else { return nil }
+        return NSRect(
+            x: contextMenuPanel.frame.minX + Self.stageInsets.left,
+            y: contextMenuPanel.frame.minY + Self.stageInsets.bottom,
+            width: currentContextMenuSize.width,
+            height: currentContextMenuSize.height
+        )
+    }
+
+    private func syncDismissMonitors(deferInstall: Bool = false) {
+        dismissMonitorGeneration &+= 1
+        if isPanelOpen || isContextMenuOpen {
+            guard localMonitor == nil && globalMonitor == nil else { return }
+            if deferInstall {
+                let generation = dismissMonitorGeneration
+                DispatchQueue.main.async { [weak self] in
+                    guard let self,
+                          self.dismissMonitorGeneration == generation,
+                          self.isPanelOpen || self.isContextMenuOpen,
+                          self.localMonitor == nil && self.globalMonitor == nil else { return }
+                    self.installDismissMonitors()
+                }
+            } else {
+                installDismissMonitors()
+            }
+        } else {
+            lastOpeningEventTimestamp = nil
+            removeDismissMonitors()
+        }
+    }
+
+    private func dismissOpenPopupsForClick(at location: NSPoint) {
+        let statusFrame = currentStatusButtonScreenFrame()
+        if isPanelOpen && Self.shouldDismissForClick(
+            at: location,
+            statusButtonFrame: statusFrame,
+            panelFrame: currentVisualPillScreenFrame()
+        ) {
+            closePanel(animated: true)
+        }
+        if isContextMenuOpen && Self.shouldDismissForClick(
+            at: location,
+            statusButtonFrame: statusFrame,
+            panelFrame: currentVisualContextMenuScreenFrame()
+        ) {
+            closeContextMenu(animated: true)
+        }
+    }
+
     private func installDismissMonitors() {
         removeDismissMonitors()
 
-        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             let location = NSEvent.mouseLocation
+            let timestamp = event.timestamp
             Task { @MainActor [weak self] in
-                guard let self, self.isPanelOpen else { return }
-                guard Self.shouldDismissForClick(
-                    at: location,
-                    statusButtonFrame: self.currentStatusButtonScreenFrame(),
-                    panelFrame: self.currentVisualPillScreenFrame()
-                ) else { return }
-                self.closePanel(animated: true)
+                guard let self, self.isPanelOpen || self.isContextMenuOpen else { return }
+                if let opening = self.lastOpeningEventTimestamp, timestamp == opening { return }
+                self.dismissOpenPopupsForClick(at: location)
             }
         }
 
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
-            guard let self, self.isPanelOpen else { return event }
+            guard let self, self.isPanelOpen || self.isContextMenuOpen else { return event }
             if event.type == .keyDown {
                 if event.keyCode == 53 { // Escape
                     self.closePanel(animated: true)
+                    self.closeContextMenu(animated: true)
                     return nil
                 }
+                return event
+            }
+            if let opening = self.lastOpeningEventTimestamp, event.timestamp == opening {
                 return event
             }
             if event.window === self.statusItem?.button?.window {
                 return event
             }
-            guard Self.shouldDismissForClick(
-                at: NSEvent.mouseLocation,
-                statusButtonFrame: self.currentStatusButtonScreenFrame(),
-                panelFrame: self.currentVisualPillScreenFrame()
-            ) else { return event }
-            self.closePanel(animated: true)
+            self.dismissOpenPopupsForClick(at: NSEvent.mouseLocation)
             return event
         }
 
@@ -539,6 +762,7 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.closePanel(animated: false)
+                self?.closeContextMenu(animated: false)
             }
         }
         let screenToken = NotificationCenter.default.addObserver(
@@ -548,6 +772,7 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.closePanel(animated: false)
+                self?.closeContextMenu(animated: false)
             }
         }
         workspaceObservers = [(workspace, spaceToken), (NotificationCenter.default, screenToken)]
@@ -571,55 +796,70 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
     // MARK: - Status Item Label & Reactive Sync
 
     private func observeModel() {
-        cancellables.removeAll()
-        let scheduleUpdate: () -> Void = { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.updateStatusButton()
-                if self.isPanelOpen, let panel = self.panel, let button = self.statusItem?.button {
-                    self.positionPanel(panel, relativeTo: button)
-                }
-            }
+        model.onMenuBarStateChanged = { [weak self] in
+            self?.scheduleMenuBarSync()
         }
+        model.onHoverPreferenceChanged = { [weak self] enabled, delay in
+            guard let self else { return }
+            let enabledActions = self.interaction.setEnabled(enabled)
+            self.execute(enabledActions)
+            let delayActions = self.interaction.setOpenDelay(delay)
+            self.execute(delayActions)
+        }
+    }
 
-        model.$snapshot.sink { _ in scheduleUpdate() }.store(in: &cancellables)
-        model.$now.sink { _ in scheduleUpdate() }.store(in: &cancellables)
-        model.$isFetching.sink { _ in scheduleUpdate() }.store(in: &cancellables)
-        model.$weatherIssue.sink { _ in scheduleUpdate() }.store(in: &cancellables)
-        model.$preferences.sink { [weak self] preferences in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let enabledActions = self.interaction.setEnabled(preferences.resolvedOpenOnHover)
-                self.execute(enabledActions)
-                let delayActions = self.interaction.setOpenDelay(preferences.resolvedHoverOpenDelay)
-                self.execute(delayActions)
-                self.updateStatusButton()
-                if self.isPanelOpen, let panel = self.panel, let button = self.statusItem?.button {
-                    self.positionPanel(panel, relativeTo: button)
-                }
+    private func scheduleMenuBarSync() {
+        guard !menuBarUpdateScheduled else { return }
+        menuBarUpdateScheduled = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.menuBarUpdateScheduled = false
+            self.updateStatusButton()
+            if self.isPanelOpen, let panel = self.panel, let button = self.statusItem?.button {
+                self.positionPanel(panel, relativeTo: button)
+            }
+            if self.isContextMenuOpen, let menuPanel = self.contextMenuPanel, let button = self.statusItem?.button {
+                self.positionContextMenuPanel(menuPanel, relativeTo: button)
             }
         }
-        .store(in: &cancellables)
     }
 
     private func updateStatusButton() {
         guard let button = statusItem?.button else { return }
 
         let symbolName = model.snapshot?.symbolName ?? "cloud.sun"
+        let tempText = model.snapshot.map { WeatherFormatting.narrowTemperature($0.temperatureCelsius) }
+        let accessibilityLabel: String
+        if let snapshot = model.snapshot {
+            let cityName = model.city?.name ?? "Weather"
+            let stale = model.isStale ? ", cached" : ""
+            accessibilityLabel = "\(cityName): \(WeatherFormatting.temperature(snapshot.temperatureCelsius)), \(snapshot.conditionDescription)\(stale)"
+        } else {
+            accessibilityLabel = "Weather Wallpaper"
+        }
+
+        let nextState = StatusButtonState(
+            symbolName: symbolName,
+            tempText: tempText,
+            isStale: model.isStale,
+            accessibilityLabel: accessibilityLabel
+        )
+        guard nextState != lastStatusButtonState else { return }
+        lastStatusButtonState = nextState
+
         let symbolConfig = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
         let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
             .withSymbolConfiguration(symbolConfig)
         image?.isTemplate = true
         button.image = image
 
-        if let snapshot = model.snapshot {
-            let tempText = WeatherFormatting.narrowTemperature(snapshot.temperatureCelsius)
+        if let tempText {
             let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
             let title = NSMutableAttributedString(
                 string: " \(tempText)",
                 attributes: [.font: font]
             )
-            if model.isStale,
+            if nextState.isStale,
                let clock = NSImage(systemSymbolName: "clock", accessibilityDescription: nil)?
                 .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10.5, weight: .medium)) {
                 clock.isTemplate = true
@@ -630,15 +870,10 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
                 title.append(NSAttributedString(attachment: attachment))
             }
             button.attributedTitle = title
-            let cityName = model.city?.name ?? "Weather"
-            let stale = model.isStale ? ", cached" : ""
-            button.setAccessibilityLabel(
-                "\(cityName): \(WeatherFormatting.temperature(snapshot.temperatureCelsius)), \(snapshot.conditionDescription)\(stale)"
-            )
         } else {
             button.attributedTitle = NSAttributedString(string: "")
-            button.setAccessibilityLabel("Weather Wallpaper")
         }
+        button.setAccessibilityLabel(accessibilityLabel)
     }
 }
 
@@ -658,16 +893,104 @@ private final class WeatherWidgetPanel: NSPanel {
     }
 }
 
-/// Hosts the SwiftUI capsule inside a native behind-window translucent pill surface
-/// (pure Liquid Glass on macOS 26+, capsule-masked NSVisualEffectView on macOS 14–15),
+/// Native Liquid Glass right-click popup menu hosted inside the same spring-animated floating panel
+/// as the left-click weather capsule.
+struct WeatherContextMenuView: View {
+    let model: AppModel
+    var onOpenSettings: () -> Void
+    var onToggleWallpaper: () -> Void
+    var onQuitApp: () -> Void
+
+    private var canResumeWallpaper: Bool {
+        model.preferences.wallpaperSource != .live || model.canApplyLive
+    }
+
+    var body: some View {
+        VStack(spacing: 2) {
+            WeatherContextMenuRow(
+                title: "Open Settings",
+                systemImage: "gear",
+                isEnabled: true,
+                action: onOpenSettings
+            )
+
+            WeatherContextMenuRow(
+                title: model.wallpaperActive ? "Remove Wallpaper" : "Resume Wallpaper",
+                systemImage: model.wallpaperActive ? "xmark.circle" : "play.circle",
+                isEnabled: model.wallpaperActive || canResumeWallpaper,
+                action: onToggleWallpaper
+            )
+
+            Divider()
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+
+            WeatherContextMenuRow(
+                title: "Quit App",
+                systemImage: "power",
+                isEnabled: true,
+                action: onQuitApp
+            )
+        }
+        .padding(6)
+        .frame(minWidth: 186)
+        .fixedSize()
+    }
+}
+
+private struct WeatherContextMenuRow: View {
+    let title: String
+    let systemImage: String
+    let isEnabled: Bool
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(width: 18, alignment: .center)
+                Text(title)
+                    .font(.system(size: 13, weight: .regular))
+                    .lineLimit(1)
+                Spacer(minLength: 10)
+            }
+            .foregroundStyle(isEnabled ? .primary : .tertiary)
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(isHovered && isEnabled ? Color.primary.opacity(0.11) : Color.clear)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .onHover { hovering in
+            isHovered = hovering
+        }
+    }
+}
+
+/// Hosts a SwiftUI menu-bar popup inside a native behind-window translucent surface
+/// (pure Liquid Glass on macOS 26+, masked NSVisualEffectView on macOS 14-15),
 /// inset inside a transparent stage so spring bounce animations never clip and no window outline appears.
 @MainActor
 private final class WeatherPillContainerView: NSView {
+    enum CornerStyle: Equatable {
+        case capsule
+        case roundedRect(CGFloat)
+    }
+
     private let hostedView: NSView
     private let pillWrapperView = NSView()
     private let stageInsets: NSEdgeInsets
-    private let onMouseEntered: @MainActor () -> Void
-    private let onMouseExited: @MainActor () -> Void
+    private let cornerStyle: CornerStyle
+    private let onMouseEntered: (@MainActor () -> Void)?
+    private let onMouseExited: (@MainActor () -> Void)?
     private var hoverTrackingArea: NSTrackingArea?
     private var lastMaskSize: NSSize = .zero
     private var legacyVisualEffectView: NSVisualEffectView?
@@ -676,11 +999,13 @@ private final class WeatherPillContainerView: NSView {
     init(
         hostedView: NSView,
         stageInsets: NSEdgeInsets,
-        onMouseEntered: @escaping @MainActor () -> Void,
-        onMouseExited: @escaping @MainActor () -> Void
+        cornerStyle: CornerStyle = .capsule,
+        onMouseEntered: (@MainActor () -> Void)?,
+        onMouseExited: (@MainActor () -> Void)?
     ) {
         self.hostedView = hostedView
         self.stageInsets = stageInsets
+        self.cornerStyle = cornerStyle
         self.onMouseEntered = onMouseEntered
         self.onMouseExited = onMouseExited
         super.init(frame: .zero)
@@ -700,14 +1025,16 @@ private final class WeatherPillContainerView: NSView {
             pillWrapperView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -stageInsets.bottom)
         ])
 
-        let tracking = NSTrackingArea(
-            rect: .zero,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        pillWrapperView.addTrackingArea(tracking)
-        hoverTrackingArea = tracking
+        if onMouseEntered != nil || onMouseExited != nil {
+            let tracking = NSTrackingArea(
+                rect: .zero,
+                options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            )
+            pillWrapperView.addTrackingArea(tracking)
+            hoverTrackingArea = tracking
+        }
 
         if #available(macOS 26.0, *) {
             let glass = NSGlassEffectView()
@@ -727,7 +1054,7 @@ private final class WeatherPillContainerView: NSView {
             let effect = NSVisualEffectView()
             effect.blendingMode = .behindWindow
             effect.state = .active
-            effect.material = .hudWindow
+            effect.material = cornerStyle == .capsule ? .hudWindow : .menu
             effect.translatesAutoresizingMaskIntoConstraints = false
             pillWrapperView.addSubview(effect)
             NSLayoutConstraint.activate([
@@ -755,11 +1082,11 @@ private final class WeatherPillContainerView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseEntered(with event: NSEvent) {
-        onMouseEntered()
+        onMouseEntered?()
     }
 
     override func mouseExited(with event: NSEvent) {
-        onMouseExited()
+        onMouseExited?()
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -775,11 +1102,18 @@ private final class WeatherPillContainerView: NSView {
     func updateMaskAndCornerRadius() {
         let size = pillWrapperView.bounds.size
         guard size.width > 0, size.height > 0 else { return }
+        let radius: CGFloat
+        switch cornerStyle {
+        case .capsule:
+            radius = size.height / 2
+        case let .roundedRect(fixedRadius):
+            radius = min(fixedRadius, min(size.width, size.height) / 2)
+        }
         if #available(macOS 26.0, *), let glass = glassViewStorage as? NSGlassEffectView {
-            glass.cornerRadius = size.height / 2
+            glass.cornerRadius = radius
         } else if let effect = legacyVisualEffectView, lastMaskSize != size {
             lastMaskSize = size
-            effect.maskImage = Self.capsuleMaskImage(size: size)
+            effect.maskImage = Self.roundedMaskImage(size: size, cornerRadius: radius)
         }
     }
 
@@ -861,10 +1195,10 @@ private final class WeatherPillContainerView: NSView {
         return transform
     }
 
-    private static func capsuleMaskImage(size: NSSize) -> NSImage {
+    private static func roundedMaskImage(size: NSSize, cornerRadius: CGFloat) -> NSImage {
         let image = NSImage(size: size, flipped: false) { rect in
             NSColor.black.setFill()
-            let radius = min(rect.width, rect.height) / 2
+            let radius = min(cornerRadius, min(rect.width, rect.height) / 2)
             NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
             return true
         }

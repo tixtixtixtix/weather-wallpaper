@@ -30,7 +30,12 @@ final class SkyMetalView: MTKView {
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
-        renderer?.refreshPolicy()
+        renderer?.handleFrameSizeChange()
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        renderer?.endLiveResize()
     }
 
     override func viewDidChangeBackingProperties() {

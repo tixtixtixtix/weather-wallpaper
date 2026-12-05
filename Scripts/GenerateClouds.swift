@@ -1,4 +1,4 @@
-// swift Scripts/GenerateClouds.swift — original, offline volumetric artwork, no third-party tools.
+// swift Scripts/GenerateClouds.swift: original, offline volumetric artwork, no third-party tools.
 import Foundation
 import ImageIO
 import Metal

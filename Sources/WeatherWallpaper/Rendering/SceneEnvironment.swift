@@ -37,6 +37,8 @@ final class SceneEnvironment {
     private var solarMotion: (start: SolarState, end: SolarState, began: TimeInterval, duration: TimeInterval)?
     private(set) var policy = RenderPolicy()
     let renderLabel: String
+    var hasObservers: Bool { !listeners.isEmpty }
+    var onObserverCountChanged: ((Int) -> Void)?
 
     init(scene: SceneState, renderLabel: String = "Weather sky") {
         self.renderLabel = renderLabel
@@ -102,10 +104,14 @@ final class SceneEnvironment {
     func observe(_ callback: @escaping () -> Void) -> UUID {
         let id = UUID()
         listeners[id] = callback
+        onObserverCountChanged?(listeners.count)
         return id
     }
 
-    func removeObserver(_ id: UUID) { listeners.removeValue(forKey: id) }
+    func removeObserver(_ id: UUID) {
+        listeners.removeValue(forKey: id)
+        onObserverCountChanged?(listeners.count)
+    }
 
     private func notify() {
         for callback in listeners.values { callback() }

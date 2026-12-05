@@ -1,30 +1,51 @@
 import AppKit
-import Combine
+import MediaAccessibility
+import Observation
 import OSLog
 import ServiceManagement
-import MediaAccessibility
 import WeatherCore
 
 @MainActor
-final class AppModel: ObservableObject {
-    @Published private(set) var preferences: Preferences
-    @Published private(set) var snapshot: WeatherSnapshot?
-    @Published private(set) var isFetching = false
-    @Published private(set) var weatherIssue: WeatherFailure?
-    @Published private(set) var cacheWarning: String?
-    @Published private(set) var rendererError: String?
-    @Published private(set) var isLowPower = false
-    @Published private(set) var isOnBattery = false
-    @Published private(set) var isReduceMotion = false
-    @Published private(set) var powerDescription = "Ready"
-    @Published private(set) var wallpaperActive = false
-    @Published private(set) var displayCount = NSScreen.screens.count
-    @Published private(set) var now = Date()
-    @Published private(set) var loginItemStatus: SMAppService.Status = SMAppService.mainApp.status
-    @Published private(set) var loginEnabled = SMAppService.mainApp.status == .enabled
-    @Published private(set) var loginItemError: String?
-    @Published var generalError: String?
-    @Published var previewKind: WeatherKind? {
+@Observable
+final class AppModel {
+    private(set) var preferences: Preferences
+    private(set) var snapshot: WeatherSnapshot?
+    private(set) var isFetching = false
+    private(set) var weatherIssue: WeatherFailure?
+    private(set) var cacheWarning: String?
+    private(set) var rendererError: String?
+    private(set) var isLowPower = false
+    private(set) var isOnBattery = false
+    private(set) var isReduceMotion = false
+    private(set) var powerDescription = "Ready"
+    private(set) var wallpaperActive = false
+    private(set) var displayCount = NSScreen.screens.count
+    private(set) var now = Date()
+    private(set) var isStale = false
+    private(set) var upcomingHours: [HourlyOutlook] = []
+    private(set) var loginItemStatus: SMAppService.Status = SMAppService.mainApp.status
+    private(set) var loginEnabled = SMAppService.mainApp.status == .enabled
+    private(set) var loginItemError: String?
+    private(set) var activeAppIconKey: AppIconKey = .static(.partlyCloudy)
+    var generalError: String?
+
+    // Scoped tracked properties decoupled from the monolithic `preferences` struct so
+    // dragging sliders or toggling unrelated settings doesn't invalidate unrelated panes.
+    private(set) var widgetRainAreas: [WidgetRainArea]
+    private(set) var notchHaze: NotchHazeConfiguration
+    private(set) var timeFormat: TimeFormatPreference
+    private(set) var openOnHover: Bool
+    private(set) var hoverOpenDelay: Double
+    private(set) var showInDock: Bool
+    private(set) var referenceScreenName = "the primary display"
+    private(set) var referencePixelScale: Double = 1
+    private(set) var referencePixelWidth: Double = 1920
+    private(set) var referencePixelHeight: Double = 1080
+    var referenceScreenSummary: String {
+        "\(referenceScreenName) (\(Int(referencePixelWidth)) × \(Int(referencePixelHeight)) px)"
+    }
+
+    var previewKind: WeatherKind? {
         didSet {
             if let genus = previewCloudGenus,
                !CloudGenus.eligiblePreviews(for: previewKind ?? .clear).contains(genus) || previewKind == nil {
@@ -37,70 +58,100 @@ final class AppModel: ObservableObject {
             updateScenes()
         }
     }
-    @Published var previewTime = PreviewTime.day { didSet { updateScenes() } }
-    @Published var previewMoonPhase = PreviewMoonPhase.waxingGibbous { didSet { updateScenes() } }
-    @Published var previewCloudGenus: CloudGenus? {
+    var previewTime = PreviewTime.day { didSet { updateScenes() } }
+    var previewMoonPhase = PreviewMoonPhase.waxingGibbous { didSet { updateScenes() } }
+    var previewCloudGenus: CloudGenus? {
         didSet {
             if previewCloudGenus != nil { previewCloudDevelopment = nil }
             updateScenes()
         }
     }
-    @Published var previewCloudDevelopment: CloudDevelopment? {
+    var previewCloudDevelopment: CloudDevelopment? {
         didSet {
             if previewCloudDevelopment != nil { previewCloudGenus = nil }
             updateScenes()
         }
     }
-    @Published var cloudCoverageBias: Double { didSet { saveTuning() } }
-    @Published var cloudShade: Double { didSet { saveTuning() } }
-    @Published var highCloudBias: Double { didSet { saveTuning() } }
-    @Published var previewMeteors = false { didSet { savePreviewEffects() } }
-    @Published var meteorSpeed: Double = 1 { didSet { saveMeteorSpeed() } }
-    @Published var showsWidgetGuide = false { didSet { updatePolicy() } }
-    var widgetRainAreas: [WidgetRainArea] { preferences.resolvedWidgetRainAreas }
-    var notchHaze: NotchHazeConfiguration { (preferences.notchHaze ?? NotchHazeConfiguration()).sanitized }
-    var timeFormat: TimeFormatPreference { preferences.timeFormat ?? .system }
-    var openOnHover: Bool { preferences.resolvedOpenOnHover }
-    var hoverOpenDelay: Double { preferences.resolvedHoverOpenDelay }
-    var showInDock: Bool { preferences.resolvedShowInDock }
+    var cloudCoverageBias: Double { didSet { handleCloudTuningChanged() } }
+    var cloudShade: Double { didSet { handleCloudTuningChanged() } }
+    var highCloudBias: Double { didSet { handleCloudTuningChanged() } }
+    var previewMeteors = false { didSet { savePreviewEffects() } }
+    var meteorSpeed: Double = 1 { didSet { handleMeteorSpeedChanged() } }
+    var showsWidgetGuide = false { didSet { updatePolicy() } }
+
+    var dynamicIconEnabled: Bool { preferences.effectiveDynamicIconEnabled }
+    var isDynamicIconOverriddenByPreview: Bool { preferences.isPreviewWallpaperApplied }
+    var staticAppIcon: StaticAppIcon { preferences.resolvedStaticAppIcon }
+    var automaticUpdateChecks: Bool { preferences.resolvedAutomaticUpdateChecks }
+    var includePrereleaseUpdates: Bool { preferences.resolvedIncludePrereleaseUpdates }
+    var skippedUpdateVersion: String? { preferences.skippedUpdateVersion }
+
+    var dynamicIconStatusDescription: String {
+        if isDynamicIconOverriddenByPreview {
+            return "Turned off while a preview scene is applied."
+        }
+        guard dynamicIconEnabled else { return staticAppIcon.title }
+        guard city != nil else { return "Default · Choose a city for live weather" }
+        if snapshot == nil {
+            return "\(activeAppIconKey.statusTitle) · Waiting for weather"
+        }
+        return activeAppIconKey.statusTitle
+    }
 
     func setTimeFormat(_ format: TimeFormatPreference) {
+        guard timeFormat != format else { return }
+        timeFormat = format
         preferences.timeFormat = format
-        save()
+        saveImmediately()
+        onMenuBarStateChanged?()
     }
 
     func setNotchHaze(_ configuration: NotchHazeConfiguration) {
-        preferences.notchHaze = configuration.sanitized
-        save()
+        let sanitized = configuration.sanitized
+        guard notchHaze != sanitized else { return }
+        notchHaze = sanitized
         updatePolicy()
+        scheduleDebouncedSave()
     }
 
     func setWidgetRainAreas(_ areas: [WidgetRainArea]) {
-        preferences.widgetRainAreas = Array(areas.prefix(WidgetRainArea.maximumCount)).map(\.sanitized)
-        save()
+        let sanitized = Array(areas.prefix(WidgetRainArea.maximumCount)).map(\.sanitized)
+        guard widgetRainAreas != sanitized else { return }
+        widgetRainAreas = sanitized
+        preferences.widgetRainAreas = sanitized
         updatePolicy()
+        scheduleDebouncedSave()
     }
 
-    let previewEnvironment: SceneEnvironment
-    let desktopEnvironment: SceneEnvironment
-    var showMainWindow: (() -> Void)?
-    var showSettingsWindow: (() -> Void)?
-    private let weatherClient = WeatherClient()
-    private let logger = Logger(subsystem: "com.weatherwallpaper.mac", category: "App")
-    private lazy var powerMonitor = PowerMonitor { [weak self] in self?.updatePolicy() }
-    private lazy var desktop = DesktopController(environment: desktopEnvironment) { [weak self] error in
+    @ObservationIgnored let previewEnvironment: SceneEnvironment
+    @ObservationIgnored let desktopEnvironment: SceneEnvironment
+    @ObservationIgnored let updateManager: UpdateManager
+    @ObservationIgnored var showMainWindow: (() -> Void)?
+    @ObservationIgnored var showSettingsWindow: (() -> Void)?
+    @ObservationIgnored var showUpdateWindow: (() -> Void)?
+    @ObservationIgnored var onShowInDockChanged: ((Bool) -> Void)?
+    @ObservationIgnored var onAppIconKeyChanged: ((AppIconKey) -> Void)?
+    @ObservationIgnored var onMenuBarStateChanged: (() -> Void)?
+    @ObservationIgnored var onHoverPreferenceChanged: ((Bool, Double) -> Void)?
+
+    @ObservationIgnored private let weatherClient = WeatherClient()
+    @ObservationIgnored private let logger = Logger(subsystem: "com.weatherwallpaper.mac", category: "App")
+    @ObservationIgnored private lazy var powerMonitor = PowerMonitor { [weak self] in self?.updatePolicy() }
+    @ObservationIgnored private lazy var desktop = DesktopController(environment: desktopEnvironment) { [weak self] error in
         self?.rendererError = error.localizedDescription
     }
-    private var heartbeat: Task<Void, Never>?
-    private var weatherTask: Task<Void, Never>?
-    private var observations: [(NotificationCenter, NSObjectProtocol)] = []
-    private var nextRefresh = Date.distantPast
-    private var failures = 0
-    private var systemSleeping = false
-    private var displaysSleeping = false
-    private var sleeping: Bool { systemSleeping || displaysSleeping }
-    private var sessionInactive = false
-    private var started = false
+    @ObservationIgnored private var heartbeat: Task<Void, Never>?
+    @ObservationIgnored private var weatherTask: Task<Void, Never>?
+    @ObservationIgnored private var debouncedSaveTask: Task<Void, Never>?
+    @ObservationIgnored private var observations: [(NotificationCenter, NSObjectProtocol)] = []
+    @ObservationIgnored private var nextRefresh = Date.distantPast
+    @ObservationIgnored private var failures = 0
+    @ObservationIgnored private var systemSleeping = false
+    @ObservationIgnored private var displaysSleeping = false
+    @ObservationIgnored private var sleeping: Bool { systemSleeping || displaysSleeping }
+    @ObservationIgnored private var sessionInactive = false
+    @ObservationIgnored private var started = false
+    @ObservationIgnored private var hasPendingDebouncedSave = false
 
     init() {
         let saved = Persistence.loadPreferences()
@@ -110,13 +161,49 @@ final class AppModel: ObservableObject {
         highCloudBias = Double(saved.highCloudBias ?? 0)
         previewMeteors = saved.previewMeteors ?? false
         meteorSpeed = Double(saved.meteorSpeed ?? 1)
-        snapshot = Persistence.loadSnapshot(for: saved.city)
+        widgetRainAreas = saved.resolvedWidgetRainAreas
+        notchHaze = (saved.notchHaze ?? NotchHazeConfiguration()).sanitized
+        timeFormat = saved.timeFormat ?? .system
+        openOnHover = saved.resolvedOpenOnHover
+        hoverOpenDelay = saved.resolvedHoverOpenDelay
+        showInDock = saved.resolvedShowInDock
+        let loadedSnapshot = Persistence.loadSnapshot(for: saved.city)
+        snapshot = loadedSnapshot
         let initial = SceneState.preview(kind: .partlyCloudy, time: .day)
-        previewEnvironment = SceneEnvironment(scene: initial,renderLabel: "Weather preview")
-        desktopEnvironment = SceneEnvironment(scene: initial,renderLabel: "Desktop wallpaper")
-        if let snapshot {
+        previewEnvironment = SceneEnvironment(scene: initial, renderLabel: "Weather preview")
+        desktopEnvironment = SceneEnvironment(scene: initial, renderLabel: "Desktop wallpaper")
+        updateManager = UpdateManager(
+            automaticChecksEnabled: saved.resolvedAutomaticUpdateChecks,
+            includePrereleases: saved.resolvedIncludePrereleaseUpdates,
+            skippedVersion: saved.skippedUpdateVersion,
+            lastCheckedDate: saved.lastUpdateCheckDate
+        )
+        if let loadedSnapshot {
             previewKind = nil
-            nextRefresh = snapshot.effectiveProvider == .openMeteo ? RefreshPolicy.nextRefresh(after: snapshot) : .distantPast
+            nextRefresh = loadedSnapshot.effectiveProvider == .openMeteo ? RefreshPolicy.nextRefresh(after: loadedSnapshot) : .distantPast
+        }
+        let initialNow = Date()
+        now = initialNow
+        isStale = loadedSnapshot?.isStale(at: initialNow) ?? false
+        upcomingHours = loadedSnapshot?.hourly.filter { $0.date > initialNow } ?? []
+        activeAppIconKey = AppIconResolver.resolve(preferences: saved, snapshot: loadedSnapshot, city: saved.city, now: initialNow)
+        refreshReferenceScreenMetrics()
+        previewEnvironment.onObserverCountChanged = { [weak self] _ in
+            guard let self, self.started else { return }
+            self.startHeartbeat()
+        }
+        updateManager.onDidRecordCheckDate = { [weak self] date in
+            guard let self else { return }
+            self.preferences.lastUpdateCheckDate = date
+            self.saveImmediately()
+        }
+        updateManager.onDidSkipVersion = { [weak self] version in
+            guard let self else { return }
+            self.preferences.skippedUpdateVersion = version
+            self.saveImmediately()
+        }
+        updateManager.onPresentUpdateWindow = { [weak self] in
+            self?.showUpdateWindow?()
         }
     }
 
@@ -129,9 +216,7 @@ final class AppModel: ObservableObject {
     }
     var city: City? { preferences.city }
     var canApplyLive: Bool { snapshot != nil && city != nil }
-    var isStale: Bool { snapshot?.isStale(at: now) ?? false }
     var isPreviewWallpaper: Bool { wallpaperActive && preferences.wallpaperSource == .preview }
-    var upcomingHours: [HourlyOutlook] { snapshot?.hourly.filter { $0.date > now } ?? [] }
 
     func start() {
         guard !started else { return }
@@ -139,14 +224,18 @@ final class AppModel: ObservableObject {
         observeLifecycle()
         powerMonitor.start()
         updatePolicy()
-        updateScenes(immediate: true)
+        let solar = updateScenes(immediate: true)
+        updateAppIcon(solarOverride: solar)
         syncDesktop()
         startHeartbeat()
+        updateManager.start()
     }
 
     func stop() {
+        flushPendingSave()
         heartbeat?.cancel()
         weatherTask?.cancel()
+        updateManager.stop()
         powerMonitor.stop()
         desktop.stop()
         for (center, token) in observations { center.removeObserver(token) }
@@ -165,9 +254,12 @@ final class AppModel: ObservableObject {
         weatherIssue = nil
         failures = 0
         nextRefresh = .distantPast
-        save()
-        updateScenes()
+        refreshDerivedSnapshotState(at: now)
+        saveImmediately()
+        let solar = updateScenes()
+        updateAppIcon(solarOverride: solar)
         syncDesktop()
+        onMenuBarStateChanged?()
         startHeartbeat()
         refresh()
     }
@@ -176,22 +268,24 @@ final class AppModel: ObservableObject {
         guard let city, weatherTask == nil, !sleeping, !sessionInactive else { return }
         isFetching = true
         weatherIssue = nil
+        onMenuBarStateChanged?()
+        let client = weatherClient
         weatherTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let value = try await self.weatherClient.fetch(for: city)
+                let value = try await client.fetch(for: city)
                 try Task.checkCancellation()
                 guard self.city?.id == city.id else { return }
                 self.snapshot = value
-                self.now = Date()
+                let refreshTime = Date()
+                self.now = refreshTime
+                self.refreshDerivedSnapshotState(at: refreshTime)
                 self.failures = 0
                 self.nextRefresh = RefreshPolicy.nextRefresh(after: value)
                 self.cacheWarning = nil
-                do { try Persistence.save(value) } catch {
-                    self.logger.error("Weather cache write failed: \(error.localizedDescription, privacy: .public)")
-                    self.cacheWarning = "Weather is live, but its offline cache couldn't be saved."
-                }
-                self.updateScenes()
+                self.persistSnapshotInBackground(value)
+                let solar = self.updateScenes()
+                self.updateAppIcon(solarOverride: solar)
                 self.syncDesktop()
             } catch {
                 guard !Task.isCancelled else { return }
@@ -203,92 +297,153 @@ final class AppModel: ObservableObject {
             }
             self.isFetching = false
             self.weatherTask = nil
+            self.onMenuBarStateChanged?()
+            if self.started { self.startHeartbeat() }
         }
     }
 
     func applyWallpaper() {
         if let kind = previewKind {
-            preferences.wallpaperSource = .preview
-            preferences.appliedKind = kind
-            preferences.appliedTime = previewTime
-            preferences.appliedMoonPhase = previewMoonPhase
-            preferences.appliedCloudGenus = previewCloudGenus
-            preferences.appliedCloudDevelopment = previewCloudDevelopment
+            var next = preferences
+            next.applyPreviewWallpaper(
+                kind: kind,
+                time: previewTime,
+                moonPhase: previewMoonPhase,
+                cloudGenus: previewCloudGenus,
+                cloudDevelopment: previewCloudDevelopment
+            )
+            preferences = next
         } else {
             guard canApplyLive else { return }
-            preferences.wallpaperSource = .live
+            var next = preferences
+            next.wallpaperSource = .live
+            next.wallpaperEnabled = true
+            preferences = next
         }
-        preferences.wallpaperEnabled = true
         rendererError = nil
-        save()
-        updateScenes()
+        saveImmediately()
+        let solar = updateScenes()
+        updateAppIcon(solarOverride: solar)
         syncDesktop()
+        onMenuBarStateChanged?()
+        if started { startHeartbeat() }
     }
 
     func removeWallpaper() {
         preferences.wallpaperEnabled = false
-        save()
+        saveImmediately()
+        updateAppIcon()
         syncDesktop()
+        onMenuBarStateChanged?()
+        if started { startHeartbeat() }
     }
 
     func resumeWallpaper() {
-        preferences.wallpaperEnabled = true
-        save()
-        updateScenes()
+        var next = preferences
+        next.resumeWallpaperState()
+        preferences = next
+        saveImmediately()
+        let solar = updateScenes()
+        updateAppIcon(solarOverride: solar)
         syncDesktop()
+        onMenuBarStateChanged?()
+        if started { startHeartbeat() }
         if !canApplyLive && preferences.wallpaperSource == .live { refresh() }
     }
 
     func setAnimations(_ enabled: Bool) {
         preferences.animationsEnabled = enabled
-        save()
+        saveImmediately()
         updatePolicy()
     }
 
     func setEfficientRendering(_ enabled: Bool) {
         preferences.efficientRendering = enabled
-        save()
+        saveImmediately()
         updatePolicy()
     }
 
     func setLightning(_ enabled: Bool) {
         preferences.lightningEnabled = enabled
-        save()
+        saveImmediately()
         updatePolicy()
     }
 
     func setBloom(_ enabled: Bool) {
         preferences.bloomEnabled = enabled
-        save()
+        saveImmediately()
         updatePolicy()
     }
 
     func setMeteors(_ enabled: Bool) {
         preferences.meteorsEnabled = enabled
-        save()
+        saveImmediately()
         updatePolicy()
     }
 
     func setOpenOnHover(_ enabled: Bool) {
+        guard openOnHover != enabled else { return }
+        openOnHover = enabled
         preferences.openOnHover = enabled
-        save()
+        saveImmediately()
+        onHoverPreferenceChanged?(enabled, hoverOpenDelay)
     }
 
     func setHoverOpenDelay(_ delay: Double) {
-        preferences.hoverOpenDelay = HoverOpenDelay.clamped(delay)
-        save()
+        let clamped = HoverOpenDelay.clamped(delay)
+        guard hoverOpenDelay != clamped else { return }
+        hoverOpenDelay = clamped
+        onHoverPreferenceChanged?(openOnHover, clamped)
+        scheduleDebouncedSave()
     }
 
     func setShowInDock(_ enabled: Bool) {
+        guard showInDock != enabled else { return }
+        showInDock = enabled
         preferences.showInDock = enabled
-        save()
+        saveImmediately()
+        onShowInDockChanged?(enabled)
+    }
+
+    func setDynamicIconEnabled(_ enabled: Bool) {
+        guard !isDynamicIconOverriddenByPreview else { return }
+        preferences.dynamicIconEnabled = enabled
+        saveImmediately()
+        updateAppIcon()
+    }
+
+    func setStaticAppIcon(_ icon: StaticAppIcon) {
+        preferences.staticAppIcon = icon
+        saveImmediately()
+        updateAppIcon()
+    }
+
+    func setAutomaticUpdateChecks(_ enabled: Bool) {
+        preferences.automaticUpdateChecks = enabled
+        updateManager.automaticChecksEnabled = enabled
+        saveImmediately()
+    }
+
+    func setIncludePrereleaseUpdates(_ enabled: Bool) {
+        preferences.includePrereleaseUpdates = enabled
+        updateManager.includePrereleases = enabled
+        saveImmediately()
+    }
+
+    func checkForUpdatesManually() {
+        updateManager.checkForUpdatesManually()
+    }
+
+    func clearSkippedUpdateVersion() {
+        updateManager.clearSkippedVersion()
     }
 
     func refreshLoginItemStatus() {
         let status = SMAppService.mainApp.status
-        loginItemStatus = status
-        loginEnabled = status == .enabled
-        if status == .enabled {
+        if loginItemStatus != status { loginItemStatus = status }
+        let enabled = status == .enabled
+        if loginEnabled != enabled { loginEnabled = enabled }
+        if enabled, loginItemError != nil {
             loginItemError = nil
         }
     }
@@ -311,14 +466,80 @@ final class AppModel: ObservableObject {
         rendererError = error.localizedDescription
     }
 
-    private func save() { Persistence.save(preferences) }
+    private func syncDeferredFieldsIntoPreferences() {
+        var next = preferences
+        next.cloudCoverageBias = Float(cloudCoverageBias)
+        next.cloudShade = Float(cloudShade)
+        next.highCloudBias = Float(highCloudBias)
+        next.meteorSpeed = Float(max(0.25, min(2.5, meteorSpeed)))
+        next.notchHaze = notchHaze
+        next.hoverOpenDelay = hoverOpenDelay
+        next.widgetRainAreas = widgetRainAreas
+        preferences = next
+    }
 
-    private func saveTuning() {
-        preferences.cloudCoverageBias = Float(cloudCoverageBias)
-        preferences.cloudShade = Float(cloudShade)
-        preferences.highCloudBias = Float(highCloudBias)
-        save()
+    private func saveImmediately() {
+        debouncedSaveTask?.cancel()
+        debouncedSaveTask = nil
+        hasPendingDebouncedSave = false
+        syncDeferredFieldsIntoPreferences()
+        Persistence.save(preferences)
+    }
+
+    private func scheduleDebouncedSave() {
+        hasPendingDebouncedSave = true
+        debouncedSaveTask?.cancel()
+        debouncedSaveTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(300), tolerance: .milliseconds(50)) } catch { return }
+            self?.flushPendingSave()
+        }
+    }
+
+    func flushPendingSave() {
+        debouncedSaveTask?.cancel()
+        debouncedSaveTask = nil
+        guard hasPendingDebouncedSave else { return }
+        hasPendingDebouncedSave = false
+        syncDeferredFieldsIntoPreferences()
+        Persistence.save(preferences)
+    }
+
+    private func persistSnapshotInBackground(_ value: WeatherSnapshot) {
+        let logger = logger
+        Task.detached(priority: .utility) { [weak self] in
+            do {
+                try Persistence.save(value)
+            } catch {
+                logger.error("Weather cache write failed: \(error.localizedDescription, privacy: .public)")
+                await MainActor.run { [weak self] in
+                    self?.cacheWarning = "Weather is live, but its offline cache couldn't be saved."
+                }
+            }
+        }
+    }
+
+    private func refreshDerivedSnapshotState(at date: Date) {
+        let nextStale = snapshot?.isStale(at: date) ?? false
+        if isStale != nextStale { isStale = nextStale }
+        let nextHours = snapshot?.hourly.filter { $0.date > date } ?? []
+        if upcomingHours != nextHours { upcomingHours = nextHours }
+    }
+
+    private func refreshReferenceScreenMetrics() {
+        let screen = NSScreen.screens.first
+        let name = screen?.localizedName ?? "Primary display"
+        let scale = Double(screen?.backingScaleFactor ?? 1)
+        let width = Double(screen?.frame.width ?? 1920) * scale
+        let height = Double(screen?.frame.height ?? 1080) * scale
+        if referenceScreenName != name { referenceScreenName = name }
+        if referencePixelScale != scale { referencePixelScale = scale }
+        if referencePixelWidth != width { referencePixelWidth = width }
+        if referencePixelHeight != height { referencePixelHeight = height }
+    }
+
+    private func handleCloudTuningChanged() {
         updateScenes()
+        scheduleDebouncedSave()
     }
 
     private func applyCloudTuning(to scene: inout SceneState) {
@@ -332,14 +553,13 @@ final class AppModel: ObservableObject {
 
     private func savePreviewEffects() {
         preferences.previewMeteors = previewMeteors
-        save()
+        saveImmediately()
         updateScenes()
     }
 
-    private func saveMeteorSpeed() {
-        preferences.meteorSpeed = Float(max(0.25, min(2.5, meteorSpeed)))
-        save()
+    private func handleMeteorSpeedChanged() {
         updatePolicy()
+        scheduleDebouncedSave()
     }
 
     /// Preview-only meteor demo. Live weather never passes through here.
@@ -351,7 +571,8 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func updateScenes(immediate: Bool = false) {
+    @discardableResult
+    private func updateScenes(immediate: Bool = false) -> SolarState? {
         let date = Date()
         var live: SceneState
         if let snapshot, let city {
@@ -362,7 +583,9 @@ final class AppModel: ObservableObject {
         }
         // Cloud tuning is a preview-look tool only. Live scenes use weather data directly.
         let uptime = ProcessInfo.processInfo.systemUptime
-        if let city {
+        let needsLiveSolarMotion = (isLivePreview && previewEnvironment.hasObservers)
+            || (preferences.wallpaperSource == .live && desktopEnvironment.hasObservers)
+        if let city, needsLiveSolarMotion {
             let next = SolarCalculator.state(at: date.addingTimeInterval(120), latitude: city.latitude, longitude: city.longitude)
             if isLivePreview { previewEnvironment.setSolarMotion(from: live.solar, to: next, at: uptime) }
             else { previewEnvironment.clearSolarMotion() }
@@ -393,6 +616,21 @@ final class AppModel: ObservableObject {
             }
         }
         desktopEnvironment.setScene(applied, immediate: immediate)
+        return city != nil ? live.solar : nil
+    }
+
+    private func updateAppIcon(solarOverride: SolarState? = nil) {
+        let resolved = AppIconResolver.resolve(
+            preferences: preferences,
+            snapshot: snapshot,
+            city: city,
+            now: now,
+            solarOverride: solarOverride
+        )
+        if activeAppIconKey != resolved {
+            activeAppIconKey = resolved
+            onAppIconKeyChanged?(resolved)
+        }
     }
 
     private func syncDesktop() {
@@ -406,40 +644,89 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private var hasActiveRenderSurface: Bool {
+        wallpaperActive || previewEnvironment.hasObservers
+    }
+
+    private func idleWakeInterval(at current: Date) -> TimeInterval {
+        var nextDeadline = current.addingTimeInterval(15 * 60)
+        if nextRefresh > current, nextRefresh < nextDeadline {
+            nextDeadline = nextRefresh
+        }
+        if let snapshot {
+            if !snapshot.isStale(at: current), snapshot.expiresAt > current, snapshot.expiresAt < nextDeadline {
+                nextDeadline = snapshot.expiresAt
+            }
+            if let nextHour = snapshot.hourly.first(where: { $0.date > current })?.date, nextHour < nextDeadline {
+                nextDeadline = nextHour
+            }
+        }
+        return max(30, nextDeadline.timeIntervalSince(current))
+    }
+
     private func startHeartbeat() {
         heartbeat?.cancel()
         guard city != nil, !sleeping, !sessionInactive else { return }
         heartbeat = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                self.now = Date()
-                self.updateScenes()
-                if self.now >= self.nextRefresh { self.refresh() }
-                do { try await Task.sleep(for: .seconds(60), tolerance: .seconds(10)) } catch { return }
+                let current = Date()
+                self.now = current
+                let previousStale = self.isStale
+                let previousHours = self.upcomingHours
+                self.refreshDerivedSnapshotState(at: current)
+                let activeSurface = self.hasActiveRenderSurface
+                if activeSurface {
+                    let solar = self.updateScenes()
+                    self.updateAppIcon(solarOverride: solar)
+                } else {
+                    self.updateAppIcon()
+                }
+                if previousStale != self.isStale || previousHours != self.upcomingHours {
+                    self.onMenuBarStateChanged?()
+                }
+                if current >= self.nextRefresh { self.refresh() }
+                let sleepDuration: Duration
+                let tolerance: Duration
+                if activeSurface {
+                    sleepDuration = .seconds(60)
+                    tolerance = .seconds(10)
+                } else {
+                    // When no desktop or preview surface is rendering, sleep until the next
+                    // weather refresh or forecast boundary so macOS App Nap can engage cleanly.
+                    let seconds = self.idleWakeInterval(at: current)
+                    sleepDuration = .seconds(seconds)
+                    tolerance = .seconds(min(30, max(5, seconds * 0.1)))
+                }
+                do { try await Task.sleep(for: sleepDuration, tolerance: tolerance) } catch { return }
             }
         }
     }
 
     private func updatePolicy() {
-        isLowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
-        isOnBattery = PowerMonitor.isOnBattery
-        isReduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        let onBattery = PowerMonitor.isOnBattery
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if isLowPower != lowPower { isLowPower = lowPower }
+        if isOnBattery != onBattery { isOnBattery = onBattery }
+        if isReduceMotion != reduceMotion { isReduceMotion = reduceMotion }
         let thermal = ProcessInfo.processInfo.thermalState
-        let efficient = preferences.efficientRendering || isOnBattery || isLowPower || thermal == .serious || thermal == .critical
+        let efficient = preferences.efficientRendering || onBattery || lowPower || thermal == .serious || thermal == .critical
+        let screensCount = NSScreen.screens.count
         var policy = RenderPolicy()
         policy.framesPerSecond = efficient ? 15 : 30
         // Bound total fragment work as displays are attached, not just per-display resolution.
-        policy.maximumDimension = (efficient ? 1600 : 2560) / sqrt(CGFloat(max(1, NSScreen.screens.count)))
+        policy.maximumDimension = (efficient ? 1600 : 2560) / sqrt(CGFloat(max(1, screensCount)))
         policy.particleScale = efficient ? 0.5 : 1
-        policy.animated = preferences.animationsEnabled && !isReduceMotion && thermal != .critical
+        policy.animated = preferences.animationsEnabled && !reduceMotion && thermal != .critical
         policy.suspended = sleeping || sessionInactive
-        policy.permitsLightning = !isReduceMotion && !MADimFlashingLightsEnabled() && !efficient
+        policy.permitsLightning = !reduceMotion && !MADimFlashingLightsEnabled() && !efficient
             && (preferences.lightningEnabled ?? true)
         policy.bloom = preferences.bloomEnabled ?? true
         policy.bloomDownsample = efficient ? 8 : 4
         policy.cloudDownsample = efficient ? 4 : 2
         policy.cloudSteps = efficient ? 20 : 48
-        policy.meteorSpeed = preferences.meteorSpeed ?? 1
+        policy.meteorSpeed = Float(max(0.25, min(2.5, meteorSpeed)))
         policy.permitsMeteors = preferences.meteorsEnabled ?? true
         policy.widgetRainAreas = widgetRainAreas
         policy.showsWidgetGuide = showsWidgetGuide
@@ -448,15 +735,17 @@ final class AppModel: ObservableObject {
         var previewPolicy = policy
         previewPolicy.maximumDimension = min(1440, policy.maximumDimension)
         previewEnvironment.setPolicy(previewPolicy)
-        displayCount = NSScreen.screens.count
-        if thermal == .critical { powerDescription = "Paused to let your Mac cool down" }
-        else if isReduceMotion { powerDescription = "Still frame · Reduce Motion" }
-        else if !preferences.animationsEnabled { powerDescription = "Animation paused" }
-        else if thermal == .serious { powerDescription = "15 fps · Thermal protection" }
-        else if isLowPower { powerDescription = "15 fps · Low Power Mode" }
-        else if isOnBattery { powerDescription = "15 fps · Battery power" }
-        else if efficient { powerDescription = "15 fps · Energy saver" }
-        else { powerDescription = "30 fps · Adaptive resolution" }
+        if displayCount != screensCount { displayCount = screensCount }
+        let nextDescription: String
+        if thermal == .critical { nextDescription = "Paused to let your Mac cool down" }
+        else if reduceMotion { nextDescription = "Still frame · Reduce Motion" }
+        else if !preferences.animationsEnabled { nextDescription = "Animation paused" }
+        else if thermal == .serious { nextDescription = "15 fps · Thermal protection" }
+        else if lowPower { nextDescription = "15 fps · Low Power Mode" }
+        else if onBattery { nextDescription = "15 fps · Battery power" }
+        else if efficient { nextDescription = "15 fps · Energy saver" }
+        else { nextDescription = "30 fps · Adaptive resolution" }
+        if powerDescription != nextDescription { powerDescription = nextDescription }
     }
 
     private func observeLifecycle() {
@@ -478,8 +767,9 @@ final class AppModel: ObservableObject {
         observe(system, .NSProcessInfoPowerStateDidChange) { $0.updatePolicy() }
         observe(system, ProcessInfo.thermalStateDidChangeNotification) { $0.updatePolicy() }
         observe(system, NSApplication.didChangeScreenParametersNotification) {
+            $0.refreshReferenceScreenMetrics()
             $0.updatePolicy()
-            $0.desktop.rebuildIfRunning()
+            $0.desktop.reconcileScreensIfRunning()
             $0.wallpaperActive = $0.desktop.isRunning
         }
         observe(workspace, NSWorkspace.accessibilityDisplayOptionsDidChangeNotification) { $0.updatePolicy() }
@@ -504,8 +794,14 @@ final class AppModel: ObservableObject {
             weatherTask = nil
             isFetching = false
         } else {
-            updateScenes(immediate: true)
+            let wakeTime = Date()
+            now = wakeTime
+            refreshDerivedSnapshotState(at: wakeTime)
+            let solar = updateScenes(immediate: true)
+            updateAppIcon(solarOverride: solar)
+            desktop.refreshCoverageIfRunning()
             startHeartbeat()
+            updateManager.performScheduledCheckIfDue()
         }
     }
 }

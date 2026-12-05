@@ -9,51 +9,26 @@ private enum WallpaperDestination: Hashable {
 }
 
 struct MainView: View {
-    @ObservedObject var model: AppModel
+    let model: AppModel
     @Environment(\.openWindow) private var openWindow
     @State private var citySheetPresented = false
     @State private var diagnosticsPresented = false
     @State private var inspectorPresented = false
 
-    private var selection: Binding<WallpaperDestination?> {
-        Binding(get: { model.previewKind.map(WallpaperDestination.scene) ?? .live }, set: { destination in
-            guard let destination else { return }
-            switch destination {
-            case .live: model.previewKind = nil
-            case let .scene(kind): model.previewKind = kind
-            }
-        })
-    }
-
     var body: some View {
         NavigationSplitView {
-            List(selection: selection) {
-                Section {
-                    Label("Live Weather", systemImage: "cloud.sun")
-                        .tag(WallpaperDestination.live)
-                }
-                Section("Scenes") {
-                    ForEach(WeatherKind.allCases) { kind in
-                        Label(kind.title, systemImage: kind.symbol).tag(WallpaperDestination.scene(kind))
-                    }
-                }
-            }
-            .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 270)
-            .safeAreaInset(edge: .bottom) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(model.wallpaperActive ? (model.isPreviewWallpaper ? "Scene on Desktop" : "Live Weather on Desktop") : "Wallpaper Not Applied")
-                        .font(.callout)
-                    Text("\(model.displayCount) \(model.displayCount == 1 ? "display" : "displays")")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading).padding()
-            }
+            MainSidebarView(model: model)
         } detail: {
-            preview
-                .navigationTitle(model.isLivePreview ? (model.city?.name ?? "Live Weather") : (model.previewKind?.title ?? "Wallpaper"))
-                .toolbar { toolbar }
-                .inspector(isPresented: $inspectorPresented) { details }
+            MainPreviewDetail(
+                model: model,
+                citySheetPresented: $citySheetPresented,
+                diagnosticsPresented: $diagnosticsPresented
+            )
+            .navigationTitle(model.isLivePreview ? (model.city?.name ?? "Live Weather") : (model.previewKind?.title ?? "Wallpaper"))
+            .toolbar { toolbar }
+            .inspector(isPresented: $inspectorPresented) {
+                MainInspectorView(model: model)
+            }
         }
         .frame(minWidth: 800, minHeight: 560)
         .sheet(isPresented: $citySheetPresented) { CitySearchSheet { model.selectCity($0) } }
@@ -62,122 +37,13 @@ struct MainView: View {
             let action = openWindow
             model.showMainWindow = { WindowPresenceController.showMainWindow(using: action) }
             model.showSettingsWindow = { SettingsWindowCoordinator.shared.openSettings(using: action) }
+            model.showUpdateWindow = { UpdateWindowCoordinator.shared.openUpdateWindow(using: action) }
             SettingsWindowCoordinator.shared.openWindowHandler = {
                 action(id: SettingsWindow.id)
             }
-        }
-    }
-
-    private var preview: some View {
-        ZStack {
-            SkyView(environment: model.previewEnvironment, onError: model.reportRendererError)
-                .ignoresSafeArea()
-                .accessibilityHidden(true)
-            if model.isLivePreview && model.city == nil {
-                ContentUnavailableView {
-                    Label("Choose a City", systemImage: "globe")
-                } description: {
-                    Text("Use a city's current weather for your desktop. Your location is never tracked.")
-                } actions: {
-                    Button("Choose City…") { citySheetPresented = true }
-                        .buttonStyle(.borderedProminent)
-                        .pillButton()
-                }
-                .foregroundStyle(.white)
-            } else {
-                VStack(spacing: 6) {
-                    Text(model.isLivePreview ? (model.city?.name ?? "") : (model.previewKind?.title ?? ""))
-                        .modifier(LockScreenStatusTextStyle(size: 26, opacity: 0.90))
-                        .accessibilityAddTraits(.isHeader)
-                    if model.isLivePreview, let snapshot = model.snapshot {
-                        LiquidGlassTemperatureText(
-                            text: WeatherFormatting.temperature(snapshot.temperatureCelsius),
-                            fontSize: 84
-                        )
-                        Text(snapshot.conditionDescription)
-                            .modifier(LockScreenStatusTextStyle(size: 21, opacity: 0.88))
-                        if model.isStale {
-                            Label("Last Known Weather", systemImage: "clock")
-                                .modifier(LockScreenStatusTextStyle(size: 15, opacity: 0.80))
-                        }
-                    } else if model.isLivePreview {
-                        Text(model.isFetching ? "Updating Weather…" : "Weather Unavailable")
-                            .modifier(LockScreenStatusTextStyle(size: 20, opacity: 0.86))
-                    } else {
-                        Text("\(model.previewTime.title) · Scene Preview")
-                            .modifier(LockScreenStatusTextStyle(size: 20, opacity: 0.86))
-                    }
-                    Spacer()
-                }
-                .padding(.top, 40).padding(.horizontal)
-                .allowsHitTesting(false)
-                .accessibilityElement(children: .combine)
+            UpdateWindowCoordinator.shared.openWindowHandler = {
+                action(id: UpdateWindow.id)
             }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: 12) {
-                if !model.isLivePreview {
-                    Picker("Time of Day", selection: $model.previewTime) {
-                        ForEach(PreviewTime.allCases) { Text($0.title).tag($0) }
-                    }
-                    .nativeLiquidGlassTabs()
-                    .frame(maxWidth: 360)
-                    .help("Scene previews use illustrative sun and moon positions, not live ephemerides")
-                    Picker("Cloud Shape", selection: $model.previewCloudGenus) {
-                        Text("Automatic").tag(Optional<CloudGenus>.none)
-                        ForEach(CloudGenus.eligiblePreviews(for: model.previewKind ?? .partlyCloudy)) { genus in
-                            Text(genus.title).tag(Optional(genus))
-                        }
-                    }
-                    .frame(maxWidth: 360)
-                    .help("All ten researched families are available; only kinds compatible with this scene are listed")
-                    developmentPicker.frame(maxWidth: 360)
-                }
-                if model.isLivePreview, let issue = model.weatherIssue {
-                    HStack(alignment: .center, spacing: 12) {
-                        Label(issue.title, systemImage: issue == .offline ? "network.slash" : "exclamationmark.triangle")
-                            .font(.callout)
-                        Spacer()
-                        Button("Details…") { diagnosticsPresented = true }
-                            .pillButton()
-                        Button("Retry", action: model.refresh)
-                            .pillButton()
-                            .disabled(model.isFetching)
-                    }
-                }
-                if let error = model.rendererError {
-                    Label(error, systemImage: "exclamationmark.triangle").font(.callout)
-                }
-                HStack {
-                    if model.isLivePreview {
-                        Button(model.city == nil ? "Choose City…" : "Change City…") {
-                            citySheetPresented = true
-                        }
-                        .pillButton()
-                    } else {
-                        Text("Preview scenes don't represent current weather.").font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if model.isFetching { ProgressView().controlSize(.small) }
-                    Label(model.powerDescription, systemImage: "leaf").font(.caption).foregroundStyle(.secondary)
-                }
-                if model.isLivePreview && model.snapshot != nil { WeatherAttributionView(model: model) }
-            }
-            .padding()
-            .frame(maxWidth: .infinity)
-            .background(.bar)
-        }
-    }
-
-    @ViewBuilder
-    private var developmentPicker: some View {
-        let options = CloudDevelopment.eligiblePreviews(for: model.previewKind ?? .clear)
-        if !options.isEmpty {
-            Picker("Cloud Development", selection: $model.previewCloudDevelopment) {
-                Text("Standard").tag(Optional<CloudDevelopment>.none)
-                ForEach(options) { Text($0.title).tag(Optional($0)) }
-            }
-            .help("Adds illustrative developing towers behind the scene’s ordinary clouds. Selecting a named cloud shape returns to standard development.")
         }
     }
 
@@ -203,6 +69,10 @@ struct MainView: View {
         ToolbarItemGroup {
             Menu {
                 if model.wallpaperActive { Button("Remove Wallpaper", action: model.removeWallpaper) }
+                Button("Check for Updates…") {
+                    UpdateWindowCoordinator.shared.openUpdateWindow(using: openWindow)
+                    model.checkForUpdatesManually()
+                }
                 Button("Weather Diagnostics…") { diagnosticsPresented = true }
                 Button("Settings…") { WindowPresenceController.showSettingsWindow(using: openWindow) }
                     .keyboardShortcut(",", modifiers: .command)
@@ -211,8 +81,196 @@ struct MainView: View {
                 .help("Show Details")
         }
     }
+}
 
-    private var details: some View {
+private struct MainSidebarView: View {
+    let model: AppModel
+
+    private var selection: Binding<WallpaperDestination?> {
+        Binding(get: { model.previewKind.map(WallpaperDestination.scene) ?? .live }, set: { destination in
+            guard let destination else { return }
+            switch destination {
+            case .live: model.previewKind = nil
+            case let .scene(kind): model.previewKind = kind
+            }
+        })
+    }
+
+    var body: some View {
+        List(selection: selection) {
+            Section {
+                Label("Live Weather", systemImage: "cloud.sun")
+                    .tag(WallpaperDestination.live)
+            }
+            Section("Scenes") {
+                ForEach(WeatherKind.allCases) { kind in
+                    Label(kind.title, systemImage: kind.symbol).tag(WallpaperDestination.scene(kind))
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 270)
+        .safeAreaInset(edge: .bottom) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(model.wallpaperActive ? (model.isPreviewWallpaper ? "Scene on Desktop" : "Live Weather on Desktop") : "Wallpaper Not Applied")
+                    .font(.callout)
+                Text("\(model.displayCount) \(model.displayCount == 1 ? "display" : "displays")")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding()
+        }
+    }
+}
+
+private struct MainPreviewDetail: View {
+    let model: AppModel
+    @Binding var citySheetPresented: Bool
+    @Binding var diagnosticsPresented: Bool
+
+    var body: some View {
+        ZStack {
+            SkyView(environment: model.previewEnvironment, onError: model.reportRendererError)
+                .ignoresSafeArea()
+                .accessibilityHidden(true)
+            MainPreviewOverlay(model: model, citySheetPresented: $citySheetPresented)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            MainBottomBar(
+                model: model,
+                citySheetPresented: $citySheetPresented,
+                diagnosticsPresented: $diagnosticsPresented
+            )
+        }
+    }
+}
+
+private struct MainPreviewOverlay: View {
+    let model: AppModel
+    @Binding var citySheetPresented: Bool
+
+    var body: some View {
+        if model.isLivePreview && model.city == nil {
+            ContentUnavailableView {
+                Label("Choose a City", systemImage: "globe")
+            } description: {
+                Text("Use a city's current weather for your desktop. Your location is never tracked.")
+            } actions: {
+                Button("Choose City…") { citySheetPresented = true }
+                    .buttonStyle(.borderedProminent)
+                    .pillButton()
+            }
+            .foregroundStyle(.white)
+        } else {
+            VStack(spacing: 6) {
+                Text(model.isLivePreview ? (model.city?.name ?? "") : (model.previewKind?.title ?? ""))
+                    .modifier(LockScreenStatusTextStyle(size: 26, opacity: 0.90))
+                    .accessibilityAddTraits(.isHeader)
+                if model.isLivePreview, let snapshot = model.snapshot {
+                    LiquidGlassTemperatureText(
+                        text: WeatherFormatting.temperature(snapshot.temperatureCelsius),
+                        fontSize: 84
+                    )
+                    Text(snapshot.conditionDescription)
+                        .modifier(LockScreenStatusTextStyle(size: 21, opacity: 0.88))
+                    if model.isStale {
+                        Label("Last Known Weather", systemImage: "clock")
+                            .modifier(LockScreenStatusTextStyle(size: 15, opacity: 0.80))
+                    }
+                } else if model.isLivePreview {
+                    Text(model.isFetching ? "Updating Weather…" : "Weather Unavailable")
+                        .modifier(LockScreenStatusTextStyle(size: 20, opacity: 0.86))
+                } else {
+                    Text("\(model.previewTime.title) · Scene Preview")
+                        .modifier(LockScreenStatusTextStyle(size: 20, opacity: 0.86))
+                }
+                Spacer()
+            }
+            .padding(.top, 40).padding(.horizontal)
+            .allowsHitTesting(false)
+            .accessibilityElement(children: .combine)
+        }
+    }
+}
+
+private struct MainBottomBar: View {
+    @Bindable var model: AppModel
+    @Binding var citySheetPresented: Bool
+    @Binding var diagnosticsPresented: Bool
+
+    var body: some View {
+        VStack(spacing: 12) {
+            if !model.isLivePreview {
+                Picker("Time of Day", selection: $model.previewTime) {
+                    ForEach(PreviewTime.allCases) { Text($0.title).tag($0) }
+                }
+                .nativeLiquidGlassTabs()
+                .frame(maxWidth: 360)
+                .help("Scene previews use illustrative sun and moon positions, not live ephemerides")
+                Picker("Cloud Shape", selection: $model.previewCloudGenus) {
+                    Text("Automatic").tag(Optional<CloudGenus>.none)
+                    ForEach(CloudGenus.eligiblePreviews(for: model.previewKind ?? .partlyCloudy)) { genus in
+                        Text(genus.title).tag(Optional(genus))
+                    }
+                }
+                .frame(maxWidth: 360)
+                .help("All ten researched families are available; only kinds compatible with this scene are listed")
+                CloudDevelopmentPicker(model: model).frame(maxWidth: 360)
+            }
+            if model.isLivePreview, let issue = model.weatherIssue {
+                HStack(alignment: .center, spacing: 12) {
+                    Label(issue.title, systemImage: issue == .offline ? "network.slash" : "exclamationmark.triangle")
+                        .font(.callout)
+                    Spacer()
+                    Button("Details…") { diagnosticsPresented = true }
+                        .pillButton()
+                    Button("Retry", action: model.refresh)
+                        .pillButton()
+                        .disabled(model.isFetching)
+                }
+            }
+            if let error = model.rendererError {
+                Label(error, systemImage: "exclamationmark.triangle").font(.callout)
+            }
+            HStack {
+                if model.isLivePreview {
+                    Button(model.city == nil ? "Choose City…" : "Change City…") {
+                        citySheetPresented = true
+                    }
+                    .pillButton()
+                } else {
+                    Text("Preview scenes don't represent current weather.").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if model.isFetching { ProgressView().controlSize(.small) }
+                Label(model.powerDescription, systemImage: "leaf").font(.caption).foregroundStyle(.secondary)
+            }
+            if model.isLivePreview && model.snapshot != nil { WeatherAttributionView(model: model) }
+        }
+        .padding()
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+    }
+}
+
+private struct CloudDevelopmentPicker: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        let options = CloudDevelopment.eligiblePreviews(for: model.previewKind ?? .clear)
+        if !options.isEmpty {
+            Picker("Cloud Development", selection: $model.previewCloudDevelopment) {
+                Text("Standard").tag(Optional<CloudDevelopment>.none)
+                ForEach(options) { Text($0.title).tag(Optional($0)) }
+            }
+            .help("Adds illustrative developing towers behind the scene’s ordinary clouds. Selecting a named cloud shape returns to standard development.")
+        }
+    }
+}
+
+private struct MainInspectorView: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
         Form {
             Section("Clouds") {
                 if !model.isLivePreview {
@@ -222,19 +280,10 @@ struct MainView: View {
                             Text(genus.title).tag(Optional(genus))
                         }
                     }
-                    Text("Compatible shapes are offered for each scene. Raised Stratocumulus replaces the former cumulus look, keeping its thickness at a higher altitude. Named shapes are illustrative previews.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    developmentPicker
+                    CloudDevelopmentPicker(model: model)
                     Picker("Moon Phase", selection: $model.previewMoonPhase) {
                         ForEach(PreviewMoonPhase.allCases) { Text($0.title).tag($0) }
                     }
-                    Text("Live weather calculates the phase automatically. This control affects previews only.")
-                        .font(.caption).foregroundStyle(.secondary)
-                } else {
-                    Text("Live mode uses modeled low/mid/high layers with generic compatible shapes — never a claimed genus observation.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                if !model.isLivePreview {
                     LabeledContent("Coverage") {
                         Slider(value: $model.cloudCoverageBias, in: -0.3...0.3, step: 0.01)
                             .frame(maxWidth: 160)
@@ -247,8 +296,6 @@ struct MainView: View {
                         Slider(value: $model.highCloudBias, in: -1...1, step: 0.01)
                             .frame(maxWidth: 160)
                     }
-                    Text("Tuning adjusts Scene previews and applied scenes only — live weather uses its own data.")
-                        .font(.caption).foregroundStyle(.secondary)
                 }
                 LabeledContent("Meteor speed") {
                     Slider(value: $model.meteorSpeed, in: 0.25...2.5, step: 0.05)
@@ -259,41 +306,22 @@ struct MainView: View {
             if !model.isLivePreview {
                 Section("Preview Effects") {
                     Toggle("Meteor shower", isOn: $model.previewMeteors)
-                    Text("Preview-only demo that switches the preview to a thin night sky. Live weather is never altered.")
-                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Section("Wallpaper") {
-                LabeledContent("Source", value: model.isLivePreview ? "Live Weather" : "Scene Preview")
-                LabeledContent("Displays", value: "\(model.displayCount)")
-                LabeledContent("Rendering", value: model.powerDescription)
-            }
-            if let city = model.city {
-                Section("City") {
-                    Text(city.name).font(.headline)
-                    Text(city.region).foregroundStyle(.secondary)
-                    LabeledContent("Local Time", value: WeatherFormatting.time(model.now, zone: city.timeZone, format: model.timeFormat))
-                    Button("Change City…") { citySheetPresented = true }
-                        .pillButton()
-                }
-                if model.isLivePreview {
-                    Section("Moon") {
-                        let solar = model.previewEnvironment.scene(at: ProcessInfo.processInfo.systemUptime).solar
-                        LabeledContent("Illuminated", value: Double(solar.moonIllumination).formatted(.percent.precision(.fractionLength(0))))
-                        LabeledContent("Altitude", value: "\(Int(solar.moon.altitudeDegrees.rounded()))°")
-                        LabeledContent("Azimuth", value: "\(Int(solar.moon.azimuthDegrees.rounded()))°")
-                        Text(solar.moon.altitudeDegrees < 0 ? "Below the horizon in \(city.name)." : "Calculated for \(city.name); azimuth is measured clockwise from north.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
+            if model.city != nil, model.isLivePreview {
+                Section("Moon") {
+                    let solar = model.previewEnvironment.scene(at: ProcessInfo.processInfo.systemUptime).solar
+                    LabeledContent("Illuminated", value: Double(solar.moonIllumination).formatted(.percent.precision(.fractionLength(0))))
+                    LabeledContent("Altitude", value: "\(Int(solar.moon.altitudeDegrees.rounded()))°")
+                    LabeledContent("Azimuth", value: "\(Int(solar.moon.azimuthDegrees.rounded()))°")
                 }
             }
             if let snapshot = model.snapshot {
+                let zone = model.city?.timeZone ?? .gmt
                 Section(model.isStale ? "Cached Weather" : "Current Weather") {
                     LabeledContent("Conditions", value: snapshot.conditionDescription)
                     LabeledContent("Temperature", value: WeatherFormatting.temperature(snapshot.temperatureCelsius))
-                    LabeledContent("Valid At", value: WeatherFormatting.time(snapshot.observedAt, zone: model.city?.timeZone ?? .gmt, format: model.timeFormat))
-                    Text(snapshot.effectiveProvider == .openMeteo ? "Model-derived conditions from Open-Meteo." : "Saved conditions from the previous provider.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    LabeledContent("Valid At", value: WeatherFormatting.time(snapshot.observedAt, zone: zone, format: model.timeFormat))
                     if let warning = model.cacheWarning { Text(warning).font(.caption).foregroundStyle(.secondary) }
                 }
                 if model.isLivePreview {
@@ -302,19 +330,18 @@ struct MainView: View {
                             LabeledContent("Low", value: layers.low.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "Unknown")
                             LabeledContent("Middle", value: layers.middle.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "Unknown")
                             LabeledContent("High", value: layers.high.map { $0.formatted(.percent.precision(.fractionLength(0))) } ?? "Unknown")
-                            Text("Modeled layer fractions overlap. Shapes illustrate plausible conditions, not observed cloud genera.")
-                                .font(.caption).foregroundStyle(.secondary)
                         } else {
-                            Text("Layer information is unavailable or stale. Using a conservative sky without invented high clouds.")
-                                .font(.caption).foregroundStyle(.secondary)
+                            Text("Unavailable")
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }
-                if !model.upcomingHours.isEmpty {
+                let hours = model.upcomingHours
+                if !hours.isEmpty {
                     Section(model.isStale ? "Cached Forecast" : "Hourly Forecast") {
-                        ForEach(model.upcomingHours, id: \.date) { hour in
+                        ForEach(hours, id: \.date) { hour in
                             HStack {
-                                Text(WeatherFormatting.time(hour.date, zone: model.city?.timeZone ?? .gmt, format: model.timeFormat))
+                                Text(WeatherFormatting.time(hour.date, zone: zone, format: model.timeFormat))
                                 Spacer()
                                 Image(systemName: hour.symbolName ?? hour.kind.symbol).symbolRenderingMode(.multicolor)
                                     .accessibilityLabel(hour.kind.title)
@@ -328,12 +355,6 @@ struct MainView: View {
                     }
                 }
             }
-            Section {
-                WeatherAttributionView(model: model)
-                Link("Moon Imagery: NASA / LROC", destination: URL(string: "https://svs.gsfc.nasa.gov/4720/")!)
-                Text("Lunar phase, orientation and position are calculated for the selected city. Preview scenes are illustrative.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
         }
         .formStyle(.grouped)
         .buttonBorderShape(.capsule)
@@ -342,6 +363,37 @@ struct MainView: View {
 }
 
 enum WeatherFormatting {
+    private final class PosixFormatterCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var formatters: [String: DateFormatter] = [:]
+        private let gregorian = Calendar(identifier: .gregorian)
+        private let posixLocale = Locale(identifier: "en_US_POSIX")
+
+        func string(from date: Date, zone: TimeZone, pattern: String) -> String {
+            let key = "\(pattern)|\(zone.identifier)|\(zone.secondsFromGMT())"
+            lock.lock()
+            defer { lock.unlock() }
+            let formatter: DateFormatter
+            if let existing = formatters[key] {
+                formatter = existing
+            } else {
+                let created = DateFormatter()
+                created.calendar = gregorian
+                created.locale = posixLocale
+                created.timeZone = zone
+                created.dateFormat = pattern
+                if formatters.count >= 32 {
+                    formatters.removeAll(keepingCapacity: true)
+                }
+                formatters[key] = created
+                formatter = created
+            }
+            return formatter.string(from: date)
+        }
+    }
+
+    private static let posixCache = PosixFormatterCache()
+
     static func temperature(_ celsius: Double) -> String {
         Measurement(value: celsius, unit: UnitTemperature.celsius)
             .formatted(.measurement(width: .abbreviated, usage: .weather,
@@ -378,17 +430,12 @@ enum WeatherFormatting {
     }
 
     private static func posixFormatted(_ date: Date, zone: TimeZone, pattern: String) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = zone
-        formatter.dateFormat = pattern
-        return formatter.string(from: date)
+        posixCache.string(from: date, zone: zone, pattern: pattern)
     }
 }
 
 struct WeatherAttributionView: View {
-    @ObservedObject var model: AppModel
+    let model: AppModel
     var body: some View {
         HStack {
             let provider = model.snapshot?.effectiveProvider ?? .openMeteo

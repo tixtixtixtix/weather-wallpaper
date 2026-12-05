@@ -381,6 +381,21 @@ final class RenderingTests: XCTestCase {
         XCTAssertEqual(comp.cloudReuseCount, 1, "Active lightning must invalidate cloud reuse")
         try encodeFrame(seconds: 10.0 + 4.0 / 30.0, allowReuse: false)
         XCTAssertEqual(comp.cloudReuseCount, 1, "Deterministic encode must not reuse")
+
+        // Subtle live twilight interpolation must still reuse cached clouds on adjacent 30 fps frames.
+        var dusk = SceneState.preview(kind: .rain, time: .dusk)
+        let cmdA = try XCTUnwrap(resources.queue.makeCommandBuffer())
+        let uA = ShaderUniforms(scene: dusk, size: size, seconds: 20.0, wind: 20.0 * Double(dusk.wind * dusk.windDirection), policy: policy)
+        comp.encode(into: target, buffer: cmdA, uniforms: uA, animated: true, allowCloudReuse: true)
+        cmdA.commit(); cmdA.waitUntilCompleted()
+        let beforeTwilight = comp.cloudReuseCount
+        dusk.solar.daylight += 0.0001
+        dusk.solar.twilight -= 0.0001
+        let cmdB = try XCTUnwrap(resources.queue.makeCommandBuffer())
+        let uB = ShaderUniforms(scene: dusk, size: size, seconds: 20.0 + 1.0 / 30.0, wind: (20.0 + 1.0 / 30.0) * Double(dusk.wind * dusk.windDirection), policy: policy)
+        comp.encode(into: target, buffer: cmdB, uniforms: uB, animated: true, allowCloudReuse: true)
+        cmdB.commit(); cmdB.waitUntilCompleted()
+        XCTAssertEqual(comp.cloudReuseCount, beforeTwilight + 1, "Live twilight solar drift should still reuse cloudTarget")
     }
 
     @MainActor
@@ -531,7 +546,6 @@ final class RenderingTests: XCTestCase {
         let scene = SceneState.preview(kind: .rain,time: .day)
         policy.widgetRainAreas = [first]
         let single = try render(scene,seconds: 3,resources: resources,policy: policy)
-        XCTAssertGreaterThan(compositor?.rainSceneBytes ?? 0,0)
         policy.widgetRainAreas = [first,second]
         let multiple = try render(scene,seconds: 3,resources: resources,policy: policy)
         XCTAssertNotEqual(single,multiple)
@@ -542,7 +556,6 @@ final class RenderingTests: XCTestCase {
         policy.widgetRainAreas = [second,first]
         XCTAssertEqual(single,try render(scene,seconds: 3,resources: resources,policy: policy))
         _ = try render(.preview(kind: .clear,time: .day),resources: resources,policy: policy)
-        XCTAssertEqual(compositor?.rainSceneBytes,0)
         policy.widgetRainAreas = Array(repeating: first,count: 24)
         policy.showsWidgetGuide = true
         _ = try render(scene,seconds: 3,resources: resources,policy: policy)
@@ -2913,9 +2926,8 @@ final class RenderingTests: XCTestCase {
         let oldSky = try await pipeline(previous,"atmosphereVertex","atmosphereComposite",.bgra8Unorm_srgb)
         let oldEmission = try await pipeline(previous,"atmosphereVertex","atmosphereEmission",.rgba16Float)
         let oldParticles = try await pipeline(previous,"particleVertex","particleFragment",.bgra8Unorm_srgb,blending: 1)
-        let oldLens = try await pipeline(previous,"lensVertex","lensFragment",.bgra8Unorm_srgb,blending: 2)
         var variants = ["before": SceneCompositor(resources: resources,atmospherePipeline: oldSky,atmosphereEmissionPipeline: oldEmission,
-            particlePipeline: oldParticles,lensPipeline: oldLens,usesQuadStrips: false,useLightCache: false,useCloudHistory: false),
+            particlePipeline: oldParticles,usesQuadStrips: false,useLightCache: false,useCloudHistory: false),
             "after": SceneCompositor(resources: resources,useLightCache: false,useCloudHistory: false)]
         if individual {
             let quads = try await resources.device.makeLibrary(source: oldCollisions(sky),options: nil)
@@ -2925,8 +2937,8 @@ final class RenderingTests: XCTestCase {
                 useLightCache: false,useCloudHistory: false)
             variants["collisions"] = SceneCompositor(resources: resources,atmospherePipeline: oldSky,atmosphereEmissionPipeline: oldEmission,
                 particlePipeline: try await pipeline(collisions,"particleVertex","particleFragment",.bgra8Unorm_srgb,blending: 1),
-                lensPipeline: oldLens,usesQuadStrips: false,useLightCache: false,useCloudHistory: false)
-            variants["solar"] = SceneCompositor(resources: resources,particlePipeline: oldParticles,lensPipeline: oldLens,
+                usesQuadStrips: false,useLightCache: false,useCloudHistory: false)
+            variants["solar"] = SceneCompositor(resources: resources,particlePipeline: oldParticles,
                 usesQuadStrips: false,useLightCache: false,useCloudHistory: false)
         }
         return variants

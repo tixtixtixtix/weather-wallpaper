@@ -359,12 +359,13 @@ RainDrop rainDrop(uint instance, constant Uniforms &u) {
 // order. Time at impact anchors the splash instead of sliding it with the rain.
 float4 rainWidgetImpact(RainDrop drop, constant Uniforms &u, constant WidgetRainLayout &layout) {
     float wind = u.weather.w*u.celestial.w;
+    float dropBottom = drop.center.y + drop.size.y * 0.7;
     float firstY = 2, firstX = 0;
     for (uint i = 0; i < uint(layout.settings.x); ++i) {
         float4 rect = layout.areas[i].rect;
-        // A rounded top is never above rect.y. Keep list order and exact
-        // intersection maths; only reject candidates that cannot win.
-        if (rect.y >= firstY) continue;
+        // Areas are sorted ascending by rect.y on CPU; once rect.y cannot beat firstY
+        // or lies below the drop's bottom, no subsequent area can produce a valid hit.
+        if (rect.y >= firstY || rect.y > dropBottom) break;
         float radius = min(layout.areas[i].options.x,min(rect.z*u.viewport.w,rect.w)*0.5);
         float y = rect.y, x = 0;
         float invAspect = 1 / u.viewport.w;
@@ -401,18 +402,6 @@ vertex ParticleVertex particleVertex(uint vertexID [[vertex_id]], uint instance 
         float2 uv = widget.rect.xy+halfSize+offset;
         // Pass the area index through alpha; guides use no particle opacity.
         return {float4(uv.x*2-1,1-uv.y*2,0,1),offset*float2(u.viewport.w,1),float(instance),3,u.atmosphere.x};
-    }
-    if (kind == 5) {
-        // Bounded camera-impact events: four small scattered beads per impact.
-        float event = float(instance/4), child = float(instance%4);
-        float a = hash21(float2(event,51)), b = hash21(float2(event,91));
-        float age = fract(b+timePhase(0.10+a*0.08,u))/(0.10+a*0.08);
-        float angle = child*2.399+event*1.7;
-        float2 center = float2(a,b);
-        center += float2(cos(angle)/u.viewport.w,sin(angle))*age*0.045;
-        float size = (0.0008+a*0.0015)*(1+age);
-        float2 uv = center+local*float2(size/u.viewport.w,size);
-        return {float4(uv.x*2-1,1-uv.y*2,0,1),local,(1-smoothstep(0.03,0.32,age))*0.28,5,u.atmosphere.x};
     }
     if (kind == 0 || kind == 2) {
         // A small subset of rain seeds emit three larger secondary droplets.
@@ -478,52 +467,4 @@ fragment float4 particleFragment(ParticleVertex in [[stage_in]],constant Uniform
         ? exp(-pow(in.local.x/taper,2)*2.6)*smoothstep(-1.0,-0.25,in.local.y)*(1-smoothstep(0.65,1.0,in.local.y))
         : exp(-dot(in.local, in.local) * 2.6) * (1 - smoothstep(0.65, 1.0, length(in.local)));
     return float4(mix(float3(0.31, 0.43, 0.65), float3(0.86, 0.92, 1), in.daylight), alpha * in.alpha);
-}
-
-struct RainCompositeVertex { float4 position [[position]]; float2 uv; };
-vertex RainCompositeVertex rainCompositeVertex(uint id [[vertex_id]]) {
-    float2 p = float2(id == 1 ? 3 : -1,id == 2 ? 3 : -1);
-    return {float4(p,0,1),float2((p.x+1)*0.5,(1-p.y)*0.5)};
-}
-fragment float4 rainCompositeFragment(RainCompositeVertex in [[stage_in]],texture2d<float> scene [[texture(0)]]) {
-    return scene.read(uint2(in.position.xy));
-}
-
-struct LensVertex {
-    float4 position [[position]];
-    float2 local, uv;
-    float2 radius;
-    float alpha;
-};
-vertex LensVertex lensVertex(uint vertexID [[vertex_id]],uint instance [[instance_id]],constant Uniforms &u [[buffer(0)]]) {
-    const float2 corners[] = {float2(-1,-1),float2(1,-1),float2(-1,1),float2(1,1)};
-    float seed = float(instance), a = hash21(float2(seed,61)), b = hash21(float2(seed,83));
-    float rate = 0.035+a*0.055;
-    float age = fract(b+timePhase(rate,u));
-    float radius = (0.0012+pow(hash21(float2(seed,97)),3)*0.0055)*smoothstep(0.0,0.12,age);
-    float slide = smoothstep(0.65,1.0,age)*step(0.72,a);
-    float2 center = float2(hash21(float2(seed,103)),hash21(float2(seed,113)));
-    center.y += slide*0.24;
-    center.x += sin(age*4+a*30)*slide*0.005;
-    float2 size = float2(radius/u.viewport.w,radius*(1+slide*1.8));
-    float2 uv = center+corners[vertexID]*size;
-    return {float4(uv.x*2-1,1-uv.y*2,0,1),corners[vertexID],uv,size,
-        smoothstep(0.0,0.08,age)*(1-smoothstep(0.88,1.0,age))*min(1.0,u.weather.x*3)};
-}
-fragment float4 lensFragment(LensVertex in [[stage_in]],constant Uniforms &u [[buffer(0)]],texture2d<float> scene [[texture(0)]]) {
-    float2 p = in.local;
-    p.x *= 1+max(0.0,-p.y)*0.18; // A restrained tear shape, not perfect stamped disks.
-    float r2 = dot(p,p);
-    if (r2 >= 1) discard_fragment();
-    float z = sqrt(max(0.001,1-r2));
-    float2 offset = p*in.radius*(0.30+z*0.45);
-    float3 refracted = scene.sample(artwork,in.uv+offset).rgb;
-    float rim = pow(1-z,3);
-    float highlight = exp(-dot(p+float2(0.34,0.40),p+float2(0.34,0.40))*65);
-    float shade = exp(-dot(p-float2(0.30,0.48),p-float2(0.30,0.48))*18);
-    float light = mix(0.10,0.40,u.atmosphere.x);
-    refracted *= 1-shade*0.12;
-    refracted += light*(highlight+rim*0.12);
-    float edge = 1-smoothstep(1-max(fwidth(r2),0.02),1.0,r2);
-    return float4(refracted,edge*in.alpha*(0.48+rim*0.30));
 }

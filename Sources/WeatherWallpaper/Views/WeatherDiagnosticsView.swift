@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct WeatherDiagnosticsView: View {
-    @ObservedObject var model: AppModel
+    let model: AppModel
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {

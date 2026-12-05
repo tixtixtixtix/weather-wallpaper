@@ -17,28 +17,22 @@ private struct MeteorDraw {
 @MainActor
 final class SceneCompositor {
     let resources: MetalResources
-    private let cloudPipeline: MTLRenderPipelineState
-    private let convectiveCloudPipeline: MTLRenderPipelineState
-    private let iceCloudPipeline: MTLRenderPipelineState
-    private let bankCloudPipeline: MTLRenderPipelineState
-    private let cumulusCloudPipeline: MTLRenderPipelineState
-    private let cumulusConvectivePipeline: MTLRenderPipelineState
+    private let cloudPipelineOverride: MTLRenderPipelineState?
+    private let convectiveCloudPipelineOverride: MTLRenderPipelineState?
+    private let iceCloudPipelineOverride: MTLRenderPipelineState?
     private let atmospherePipeline: MTLRenderPipelineState
     private let atmosphereEmissionPipeline: MTLRenderPipelineState
     private let particlePipeline: MTLRenderPipelineState
-    private let lensPipeline: MTLRenderPipelineState
     private let quadPrimitive: MTLPrimitiveType
     private let quadVertexCount: Int
     private let cloudPass = MTLRenderPassDescriptor()
     private let emissionPass = MTLRenderPassDescriptor()
     private let finalPass = MTLRenderPassDescriptor()
-    private let lensPass = MTLRenderPassDescriptor()
     private let blur: MPSImageGaussianBlur
     private let economicalBlur: MPSImageGaussianBlur
     private var emission: MTLTexture?
     private var blurred: MTLTexture?
     private var cloudTarget: MTLTexture?
-    private var rainScene: MTLTexture?
     private var lightDepth: MTLTexture?
     private let permitsLightCache: Bool
     private let usesBottomFadeScissor: Bool
@@ -51,7 +45,7 @@ final class SceneCompositor {
     private(set) var cloudReuseCount = 0
 
     var allocatedTransientBytes: Int {
-        [cloudTarget, emission, blurred, lightDepth, rainScene].compactMap { $0 }.reduce(0) { $0 + $1.allocatedSize }
+        [cloudTarget, emission, blurred, lightDepth].compactMap { $0 }.reduce(0) { $0 + $1.allocatedSize }
             + (frameHistory?.allocatedBytes ?? 0)
     }
 
@@ -64,35 +58,31 @@ final class SceneCompositor {
     var historyFreshFrames: Int { frameHistory?.freshFrames ?? 0 }
     var historyReprojectedFrames: Int { frameHistory?.reprojectedFrames ?? 0 }
     var bloomBytes: Int { (emission?.allocatedSize ?? 0) + (blurred?.allocatedSize ?? 0) }
-    var rainSceneBytes: Int { rainScene?.allocatedSize ?? 0 }
 
     init(resources: MetalResources, cloudPipeline: MTLRenderPipelineState? = nil,
          convectiveCloudPipeline: MTLRenderPipelineState? = nil,
          iceCloudPipeline: MTLRenderPipelineState? = nil,
-          atmospherePipeline: MTLRenderPipelineState? = nil, atmosphereEmissionPipeline: MTLRenderPipelineState? = nil,
-          particlePipeline: MTLRenderPipelineState? = nil,lensPipeline: MTLRenderPipelineState? = nil,usesQuadStrips: Bool = true,
+         atmospherePipeline: MTLRenderPipelineState? = nil, atmosphereEmissionPipeline: MTLRenderPipelineState? = nil,
+         particlePipeline: MTLRenderPipelineState? = nil, usesQuadStrips: Bool = true,
          useLightCache: Bool = ProcessInfo.processInfo.environment["WEATHER_WALLPAPER_LIGHT_CACHE_REVIEW"] == "1",
          useCloudHistory: Bool = ProcessInfo.processInfo.environment["WEATHER_WALLPAPER_CLOUD_HISTORY_REVIEW"] == "1") {
         self.resources = resources
-        self.cloudPipeline = cloudPipeline ?? resources.volumeCloudPipeline
-        self.convectiveCloudPipeline = convectiveCloudPipeline ?? cloudPipeline ?? resources.convectiveCloudPipeline
-        self.iceCloudPipeline = iceCloudPipeline ?? cloudPipeline ?? resources.iceCloudPipeline
-        bankCloudPipeline = cloudPipeline ?? resources.bankCloudPipeline
-        cumulusCloudPipeline = cloudPipeline ?? resources.cumulusCloudPipeline
-        cumulusConvectivePipeline = convectiveCloudPipeline ?? cloudPipeline ?? resources.cumulusConvectivePipeline
+        self.cloudPipelineOverride = cloudPipeline
+        self.convectiveCloudPipelineOverride = convectiveCloudPipeline ?? cloudPipeline
+        self.iceCloudPipelineOverride = iceCloudPipeline ?? cloudPipeline
         self.atmospherePipeline = atmospherePipeline ?? resources.atmospherePipeline
         self.atmosphereEmissionPipeline = atmosphereEmissionPipeline ?? resources.atmosphereEmissionPipeline
         self.particlePipeline = particlePipeline ?? resources.particlePipeline
-        self.lensPipeline = lensPipeline ?? resources.lensPipeline
         quadPrimitive = usesQuadStrips ? .triangleStrip : .triangle
         quadVertexCount = usesQuadStrips ? 4 : 6
         permitsLightCache = useLightCache && cloudPipeline == nil
         usesBottomFadeScissor = cloudPipeline == nil && convectiveCloudPipeline == nil && iceCloudPipeline == nil
         frameHistory = useCloudHistory && !useLightCache && cloudPipeline == nil ? CloudFrameHistory(resources: resources) : nil
-        for pass in [emissionPass,finalPass] {
+        for pass in [emissionPass, finalPass] {
             pass.colorAttachments[0].loadAction = .dontCare
             pass.colorAttachments[0].storeAction = .store
         }
+        emissionPass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         cloudPass.colorAttachments[0].loadAction = .clear
         cloudPass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         cloudPass.colorAttachments[0].storeAction = .store
@@ -110,7 +100,6 @@ final class SceneCompositor {
     func releaseTransientResources() {
         releaseBloomTargets()
         cloudTarget = nil
-        rainScene = nil
         lightDepth = nil
         cachedCloudUniforms = nil
         cachedCloudSize = nil
@@ -122,7 +111,6 @@ final class SceneCompositor {
         cloudPass.colorAttachments[1].texture = nil
         emissionPass.colorAttachments[0].texture = nil
         finalPass.colorAttachments[0].texture = nil
-        lensPass.colorAttachments[0].texture = nil
     }
 
     private func prepareLightning(_ uniforms: ShaderUniforms) {
@@ -173,7 +161,11 @@ final class SceneCompositor {
               u.viewport.x == cached.viewport.x, u.viewport.y == cached.viewport.y, u.viewport.w == cached.viewport.w,
               u.rendering == cached.rendering, u.morphology == cached.morphology,
               u.cloudStructure == cached.cloudStructure, u.upperStyle == cached.upperStyle,
-              u.clouds == cached.clouds, u.atmosphere == cached.atmosphere,
+              u.clouds == cached.clouds,
+              u.atmosphere.z == cached.atmosphere.z, u.atmosphere.w == cached.atmosphere.w,
+              (u.atmosphere.x > 0.02) == (cached.atmosphere.x > 0.02),
+              abs(u.atmosphere.x - cached.atmosphere.x) <= 0.0005,
+              abs(u.atmosphere.y - cached.atmosphere.y) <= 0.0005,
               u.weather.x == cached.weather.x, u.weather.y == cached.weather.y, u.weather.z == cached.weather.z,
               u.convection.x == cached.convection.x, u.convection.y == cached.convection.y,
               u.lightning.z <= 0.001, cached.lightning.z <= 0.001,
@@ -190,7 +182,6 @@ final class SceneCompositor {
         defer {
             // Reuse the descriptor objects, never retain drawables/retired targets.
             finalPass.colorAttachments[0].texture = nil
-            lensPass.colorAttachments[0].texture = nil
             cloudPass.colorAttachments[0].texture = nil
             cloudPass.colorAttachments[1].texture = nil
             emissionPass.colorAttachments[0].texture = nil
@@ -268,11 +259,19 @@ final class SceneCompositor {
                     } else {
                         let pipeline: MTLRenderPipelineState
                         if uniforms.convection.x > 0.001 {
-                            pipeline = uniforms.cloudBillowMode == 2 ? cumulusConvectivePipeline : convectiveCloudPipeline
-                        } else if uniforms.cloudStructure.z <= 0.075 { pipeline = iceCloudPipeline }
-                        else if uniforms.cloudBillowMode == 0 { pipeline = bankCloudPipeline }
-                        else if uniforms.cloudBillowMode == 2 { pipeline = cumulusCloudPipeline }
-                        else { pipeline = cloudPipeline }
+                            pipeline = convectiveCloudPipelineOverride
+                                ?? (uniforms.cloudBillowMode == 2 ? resources.cumulusConvectivePipeline : resources.convectiveCloudPipeline)
+                        } else if uniforms.cloudStructure.z <= 0.075 {
+                            pipeline = iceCloudPipelineOverride ?? resources.iceCloudPipeline
+                        } else if let cloudPipelineOverride {
+                            pipeline = cloudPipelineOverride
+                        } else if uniforms.cloudBillowMode == 0 {
+                            pipeline = resources.bankCloudPipeline
+                        } else if uniforms.cloudBillowMode == 2 {
+                            pipeline = resources.cumulusCloudPipeline
+                        } else {
+                            pipeline = resources.volumeCloudPipeline
+                        }
                         encoder.setRenderPipelineState(pipeline)
                     }
                     encoder.setFragmentBytes(&uniforms, length: MemoryLayout<ShaderUniforms>.stride, index: 0)
@@ -320,46 +319,73 @@ final class SceneCompositor {
                 blurred = resources.device.makeTexture(descriptor: descriptor)
             }
             if let emission, let blurred {
-                let pass = emissionPass
-                pass.colorAttachments[0].texture = emission
-                pass.colorAttachments[0].loadAction = .dontCare
-                pass.colorAttachments[0].storeAction = .store
-                if let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) {
-                    encoder.label = "Visible sun / lightning emission"
-                    encoder.setRenderPipelineState(uniforms.rendering.z > 0.5 ? atmosphereEmissionPipeline : resources.emissionPipeline)
-                    encoder.setVertexBytes(&uniforms, length: MemoryLayout<ShaderUniforms>.stride, index: 0)
-                    if uniforms.rendering.z < 0.5 {
-                        encoder.setVertexTexture(resources.cloudAtlas, index: 0)
-                        encoder.setFragmentTexture(resources.cloudAtlas, index: 0)
+                let boundSolarBloom = uniforms.rendering.z > 0.5 && uniforms.rendering.z < 1.5 && uniforms.lightning.z <= 0.001
+                var emissionScissor: MTLScissorRect?
+                var blurClipRect = MPSRectNoClip
+                var skipBloomPass = false
+                if boundSolarBloom {
+                    let aspect = max(0.01, Double(uniforms.viewport.w))
+                    let opticalScale = min(1.0, sqrt(aspect))
+                    let sunX = Double(uniforms.celestial.x - floor(uniforms.celestial.x))
+                    let sunY = Double(uniforms.celestial.y)
+                    let cx = sunX * Double(width)
+                    let cy = sunY * Double(height)
+                    let emitHalfW = ceil(0.46 * opticalScale / aspect * Double(width)) + 2
+                    let emitHalfH = ceil(0.46 * opticalScale * Double(height)) + 2
+                    let ex0 = max(0, Int(floor(cx - emitHalfW)))
+                    let ey0 = max(0, Int(floor(cy - emitHalfH)))
+                    let ex1 = min(width, Int(ceil(cx + emitHalfW)))
+                    let ey1 = min(height, Int(ceil(cy + emitHalfH)))
+                    if ex1 <= ex0 || ey1 <= ey0 {
+                        skipBloomPass = true
+                    } else {
+                        emissionScissor = MTLScissorRect(x: ex0, y: ey0, width: ex1 - ex0, height: ey1 - ey0)
+                        let blurHalfW = ceil(0.52 * opticalScale / aspect * Double(width)) + 4
+                        let blurHalfH = ceil(0.52 * opticalScale * Double(height)) + 4
+                        let bx0 = max(0, Int(floor(cx - blurHalfW)))
+                        let by0 = max(0, Int(floor(cy - blurHalfH)))
+                        let bx1 = min(width, Int(ceil(cx + blurHalfW)))
+                        let by1 = min(height, Int(ceil(cy + blurHalfH)))
+                        blurClipRect = MTLRegionMake2D(bx0, by0, max(1, bx1 - bx0), max(1, by1 - by0))
                     }
-                    encoder.setVertexTexture(cloudLayer,index: 3)
-                    encoder.setFragmentBytes(&uniforms, length: MemoryLayout<ShaderUniforms>.stride, index: 0)
-                    encoder.setFragmentTexture(cloudLayer, index: 3)
-                    encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-                    drawLightning(encoder, uniforms: &uniforms, emission: true)
-                    encoder.endEncoding()
-                    let kernel = downsample >= 8 ? economicalBlur : blur
-                    kernel.encode(commandBuffer: buffer, sourceTexture: emission, destinationTexture: blurred)
-                    light = blurred
+                }
+                if !skipBloomPass {
+                    let pass = emissionPass
+                    pass.colorAttachments[0].texture = emission
+                    pass.colorAttachments[0].loadAction = emissionScissor != nil ? .clear : .dontCare
+                    pass.colorAttachments[0].storeAction = .store
+                    if let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) {
+                        encoder.label = "Visible sun / lightning emission"
+                        if let emissionScissor {
+                            encoder.setScissorRect(emissionScissor)
+                        }
+                        encoder.setRenderPipelineState(uniforms.rendering.z > 0.5 ? atmosphereEmissionPipeline : resources.emissionPipeline)
+                        encoder.setVertexBytes(&uniforms, length: MemoryLayout<ShaderUniforms>.stride, index: 0)
+                        if uniforms.rendering.z < 0.5 {
+                            encoder.setVertexTexture(resources.cloudAtlas, index: 0)
+                            encoder.setFragmentTexture(resources.cloudAtlas, index: 0)
+                        }
+                        encoder.setVertexTexture(cloudLayer, index: 3)
+                        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<ShaderUniforms>.stride, index: 0)
+                        encoder.setFragmentTexture(cloudLayer, index: 3)
+                        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                        drawLightning(encoder, uniforms: &uniforms, emission: true)
+                        encoder.endEncoding()
+                        let kernel = downsample >= 8 ? economicalBlur : blur
+                        kernel.clipRect = blurClipRect
+                        kernel.offset = blurClipRect.origin.x == 0 && blurClipRect.origin.y == 0
+                            ? MPSOffset(x: 0, y: 0, z: 0)
+                            : MPSOffset(x: blurClipRect.origin.x, y: blurClipRect.origin.y, z: 0)
+                        kernel.encode(commandBuffer: buffer, sourceTexture: emission, destinationTexture: blurred)
+                        light = blurred
+                    }
                 }
             }
         } else {
             releaseBloomTargets()
         }
-        // Refraction needs a sampled scene, never feedback from the drawable.
-        // Allocate only while wet; no cloud changes or fullscreen blur.
-        let lensCount = RainRenderingBudget.lensCount(intensity: uniforms.weather.x,scale: uniforms.options.x)
-        if lensCount > 0 {
-            if rainScene?.width != texture.width || rainScene?.height != texture.height {
-                let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm_srgb,
-                    width: texture.width,height: texture.height,mipmapped: false)
-                descriptor.storageMode = .private; descriptor.usage = [.renderTarget,.shaderRead]
-                rainScene = resources.device.makeTexture(descriptor: descriptor)
-                rainScene?.label = "Wet-weather scene for local lens refraction"
-            }
-        } else { rainScene = nil }
         let pass = finalPass
-        pass.colorAttachments[0].texture = rainScene ?? texture
+        pass.colorAttachments[0].texture = texture
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
         guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return }
@@ -430,27 +456,5 @@ final class SceneCompositor {
             encoder.drawPrimitives(type: quadPrimitive,vertexStart: 0,vertexCount: quadVertexCount,instanceCount: widget.count)
         }
         encoder.endEncoding()
-        if let rainScene {
-            lensPass.colorAttachments[0].texture = texture
-            lensPass.colorAttachments[0].loadAction = .dontCare
-            lensPass.colorAttachments[0].storeAction = .store
-            guard let lens = buffer.makeRenderCommandEncoder(descriptor: lensPass) else { return }
-            lens.label = "Local lens beads and sparse camera-impact droplets"
-            lens.setRenderPipelineState(resources.rainCompositePipeline)
-            lens.setFragmentTexture(rainScene,index: 0)
-            lens.drawPrimitives(type: .triangle,vertexStart: 0,vertexCount: 3)
-            lens.setRenderPipelineState(lensPipeline)
-            lens.setVertexBytes(&uniforms,length: MemoryLayout<ShaderUniforms>.stride,index: 0)
-            lens.setFragmentBytes(&uniforms,length: MemoryLayout<ShaderUniforms>.stride,index: 0)
-            lens.drawPrimitives(type: quadPrimitive,vertexStart: 0,vertexCount: quadVertexCount,instanceCount: lensCount)
-            if animated {
-                var kind: UInt32 = 5
-                lens.setRenderPipelineState(particlePipeline)
-                lens.setVertexBytes(&kind,length: 4,index: 1)
-                let impacts = max(4,Int(64*min(1,uniforms.weather.x)*pow(uniforms.options.x,2)))
-                lens.drawPrimitives(type: quadPrimitive,vertexStart: 0,vertexCount: quadVertexCount,instanceCount: impacts)
-            }
-            lens.endEncoding()
-        }
     }
 }

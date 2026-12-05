@@ -24,9 +24,6 @@ enum RainRenderingBudget {
     static func rainCount(intensity: Float,scale: Float) -> Int {
         Int(min(1,max(0,intensity))*min(1,max(0,scale))*5200)
     }
-    static func lensCount(intensity: Float,scale: Float) -> Int {
-        Int(min(1,max(0,intensity*2))*pow(min(1,max(0,scale)),2)*140)
-    }
 }
 
 struct WidgetRainUniforms {
@@ -50,7 +47,12 @@ struct WidgetRainLayoutUniforms {
     static let disabled = WidgetRainLayoutUniforms(areas: [],screenHeight: 1,guide: false,animated: false)
 
     init(areas: [WidgetRainArea],screenHeight: Float,guide: Bool,animated: Bool) {
-        let areas = areas.prefix(WidgetRainArea.maximumCount).filter(\.enabled)
+        // Stable sort ascending by sanitized `y` so the shader can `break` early
+        // once subsequent areas lie below the raindrop or the earliest hit.
+        let areas = areas.prefix(WidgetRainArea.maximumCount)
+            .filter(\.enabled)
+            .map(\.sanitized)
+            .sorted { $0.y < $1.y }
         vectors = [SIMD4<Float>](repeating: .zero,count: 1+WidgetRainArea.maximumCount*2)
         // Count, guide, animation permission, conservative minimum rounded top.
         vectors[0] = SIMD4(Float(areas.count),guide ? 1 : 0,animated ? 1 : 0,1)
@@ -166,6 +168,8 @@ final class WeatherRenderer: NSObject, MTKViewDelegate {
     private var lastRenderedUptime: TimeInterval = 0
     private var forceNextDraw = true
     private var hasDrawnOnce = false
+    private var coveredByOpaqueWindow = false
+    private var liveResizeRedrawScheduled = false
 
     init(view: MTKView, environment: SceneEnvironment, moonlitHaze: Bool = false) throws {
         self.view = view
@@ -184,15 +188,52 @@ final class WeatherRenderer: NSObject, MTKViewDelegate {
         view.isPaused = true
         view.delegate = self
         if let layer = view.layer as? CAMetalLayer {
-            layer.maximumDrawableCount = 2
+            // Triple-buffer the layer while keeping in-flight GPU work capped at 2 frames
+            // so WindowServer holding the presented front buffer never stalls nextDrawable().
+            layer.maximumDrawableCount = 3
             layer.presentsWithTransaction = false
         }
         observation = environment.observe { [weak self] in self?.refreshPolicy() }
         refreshPolicy()
     }
 
+    func setCoveredByOpaqueWindow(_ covered: Bool) {
+        guard coveredByOpaqueWindow != covered else { return }
+        coveredByOpaqueWindow = covered
+        refreshPolicy()
+    }
+
+    func handleFrameSizeChange() {
+        guard let view, !stopped else { return }
+        if view.inLiveResize {
+            // Avoid reallocating Metal swapchain/transient targets or running synchronous
+            // GPU renders on every 60-120 Hz mouse-drag pixel; Core Animation smoothly
+            // scales the current drawable until live resize settles.
+            forceNextDraw = true
+            if view.isPaused && !liveResizeRedrawScheduled {
+                liveResizeRedrawScheduled = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + (1.0 / 20.0)) { [weak self] in
+                    guard let self, !self.stopped, let view = self.view else { return }
+                    self.liveResizeRedrawScheduled = false
+                    if view.inLiveResize && view.isPaused && self.isSurfaceVisible(view) && !self.environment.policy.suspended {
+                        self.resize(view)
+                        view.draw()
+                    }
+                }
+            }
+            return
+        }
+        refreshPolicy()
+    }
+
+    func endLiveResize() {
+        liveResizeRedrawScheduled = false
+        refreshPolicy()
+    }
+
     func stop() {
         stopped = true
+        liveResizeRedrawScheduled = false
         view?.isPaused = true
         view?.delegate = nil
         view?.releaseDrawables()
@@ -201,13 +242,32 @@ final class WeatherRenderer: NSObject, MTKViewDelegate {
         compositor.releaseTransientResources()
     }
 
+    private func isSurfaceVisible(_ view: MTKView) -> Bool {
+        !coveredByOpaqueWindow
+            && view.window?.occlusionState.contains(.visible) == true
+            && !view.isHiddenOrHasHiddenAncestor
+    }
+
     func refreshPolicy() {
         guard let view, !stopped else { return }
         let policy = environment.policy
-        view.preferredFramesPerSecond = policy.framesPerSecond
         resize(view)
-        let visible = view.window?.occlusionState.contains(.visible) == true && !view.isHiddenOrHasHiddenAncestor
+        let visible = isSurfaceVisible(view)
         let paused = !policy.animated || policy.suspended || !visible
+        if !paused {
+            let now = ProcessInfo.processInfo.systemUptime
+            let scene = environment.scene(at: now)
+            let seconds = environment.animationTime(at: now)
+            let meteorSoon = policy.permitsMeteors && scene.solar.daylight < 0.1
+                && MeteorAppearance.isActiveOrImminent(at: seconds, speed: policy.meteorSpeed)
+            let transitioning = environment.isTransitioning(at: now)
+                || (moonlitHaze && hazeTransition.isTransitioning(at: seconds))
+            let interval = Self.targetFrameInterval(scene: scene, policy: policy,
+                                                    transitioning: transitioning, meteorActive: meteorSoon)
+            syncDisplayLinkRate(for: interval, policy: policy, view: view)
+        } else if view.preferredFramesPerSecond != policy.framesPerSecond {
+            view.preferredFramesPerSecond = policy.framesPerSecond
+        }
         view.isPaused = paused
         forceNextDraw = true
         if !policy.suspended && visible && (paused || !hasDrawnOnce) { view.draw() }
@@ -215,6 +275,20 @@ final class WeatherRenderer: NSObject, MTKViewDelegate {
             hasDrawnOnce = false
             view.releaseDrawables()
             compositor.releaseTransientResources()
+        }
+    }
+
+    /// Maps adaptive frame interval directly to MTKView's CVDisplayLink cadence so calm skies
+    /// avoid 30 Hz idle CPU wakeups instead of merely early-returning inside `draw(in:)`.
+    nonisolated static func preferredDisplayLinkFPS(for interval: TimeInterval, maxFPS: Int) -> Int {
+        guard interval > 0 else { return max(1, maxFPS) }
+        return max(1, min(maxFPS, Int((1.0 / interval).rounded())))
+    }
+
+    private func syncDisplayLinkRate(for interval: TimeInterval, policy: RenderPolicy, view: MTKView) {
+        let targetFPS = Self.preferredDisplayLinkFPS(for: interval, maxFPS: policy.framesPerSecond)
+        if view.preferredFramesPerSecond != targetFPS {
+            view.preferredFramesPerSecond = targetFPS
         }
     }
 
@@ -250,20 +324,22 @@ final class WeatherRenderer: NSObject, MTKViewDelegate {
     }
 
     func draw(in view: MTKView) {
-        guard !stopped, !environment.policy.suspended,
-               !view.isHiddenOrHasHiddenAncestor,
-              view.window?.occlusionState.contains(.visible) == true else { return }
+        guard !stopped, !environment.policy.suspended, isSurfaceVisible(view) else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let scene = environment.scene(at: now)
         let policy = environment.policy
         let seconds = environment.animationTime(at: now)
-        let meteor = policy.animated && !policy.suspended && policy.permitsMeteors && scene.solar.daylight < 0.1
+        let canMeteor = policy.animated && !policy.suspended && policy.permitsMeteors && scene.solar.daylight < 0.1
+        let meteor = canMeteor
             ? MeteorAppearance.sample(at: seconds, aspect: Float(view.drawableSize.width / max(1, view.drawableSize.height)),
-                                       speed: policy.meteorSpeed) : nil
+                                      speed: policy.meteorSpeed) : nil
+        let meteorImminent = meteor != nil || (canMeteor && MeteorAppearance.isActiveOrImminent(at: seconds, speed: policy.meteorSpeed))
         let transitioning = environment.isTransitioning(at: now)
             || (moonlitHaze && hazeTransition.isTransitioning(at: seconds))
         let interval = Self.targetFrameInterval(scene: scene, policy: policy,
                                                 transitioning: transitioning, meteorActive: meteor != nil)
+        let linkInterval = meteorImminent ? 0 : interval
+        syncDisplayLinkRate(for: linkInterval, policy: policy, view: view)
         if !forceNextDraw && interval > 0 && now - lastRenderedUptime < interval * 0.92 {
             return
         }

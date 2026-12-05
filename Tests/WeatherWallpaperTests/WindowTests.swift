@@ -101,13 +101,15 @@ final class WindowTests: XCTestCase {
             "arrow.up.right", "safari",
             "play.circle", "leaf", "gauge.with.needle", "bolt", "sun.max",
             "cloud", "cloud.bolt", "moon.stars", "shadow", "cloud.fog",
-            "sparkles", "gauge.medium", "wand.and.stars",
+            "sparkles", "gauge.medium",
             "moon.haze", "macbook", "circle.lefthalf.filled",
             "square.dashed", "drop", "viewfinder",
             "arrow.right.to.line", "arrow.down.to.line", "arrow.left.and.right",
             "arrow.up.and.down", "rectangle.roundedtop",
             "plus.square", "plus.square.on.square", "trash", "trash.slash",
             "moon.circle", "doc.text.magnifyingglass", "power",
+            "arrow.down.circle", "arrow.triangle.2.circlepath", "wrench.and.screwdriver",
+            "forward.end", "exclamationmark.shield.fill", "checkmark.circle.fill",
         ]
         for symbol in rowSymbols {
             XCTAssertNotNil(NSImage(systemSymbolName: symbol, accessibilityDescription: nil),
@@ -393,8 +395,47 @@ final class WindowTests: XCTestCase {
         XCTAssertEqual(RainRenderingBudget.rainCount(intensity: 1,scale: 1),5200)
         XCTAssertEqual(RainRenderingBudget.rainCount(intensity: 1,scale: 0.5),2600)
         XCTAssertEqual(RainRenderingBudget.rainCount(intensity: 0,scale: 1),0)
-        XCTAssertEqual(RainRenderingBudget.lensCount(intensity: 1,scale: 1),140)
-        XCTAssertEqual(RainRenderingBudget.lensCount(intensity: 1,scale: 0.5),35)
+    }
+
+    func testDisplayLinkCadenceAndMeteorImminenceThrottleCalmSkies() {
+        XCTAssertEqual(WeatherRenderer.preferredDisplayLinkFPS(for: 1.0 / 6.0, maxFPS: 30), 6)
+        XCTAssertEqual(WeatherRenderer.preferredDisplayLinkFPS(for: 1.0 / 15.0, maxFPS: 30), 15)
+        XCTAssertEqual(WeatherRenderer.preferredDisplayLinkFPS(for: 0, maxFPS: 30), 30)
+        XCTAssertEqual(WeatherRenderer.preferredDisplayLinkFPS(for: 1.0 / 15.0, maxFPS: 15), 15)
+        XCTAssertEqual(WeatherRenderer.preferredDisplayLinkFPS(for: 1.0 / 6.0, maxFPS: 15), 6)
+
+        // Ensure imminence ramps up ahead of active meteor streaks and stays calm between cycles.
+        var sawActive = false
+        var sawCalm = false
+        for step in 0..<280 {
+            let t = Double(step) * 0.1
+            if MeteorAppearance.sample(at: t, aspect: 1.6, speed: 1) != nil {
+                sawActive = true
+                XCTAssertTrue(MeteorAppearance.isActiveOrImminent(at: t, speed: 1))
+                XCTAssertTrue(MeteorAppearance.isActiveOrImminent(at: max(0, t - 0.15), speed: 1))
+            } else if !MeteorAppearance.isActiveOrImminent(at: t, speed: 1) {
+                sawCalm = true
+            }
+        }
+        XCTAssertTrue(sawActive)
+        XCTAssertTrue(sawCalm)
+    }
+
+    func testDesktopCoverageDetectsOpaqueMaximizedWindowsAndIgnoresTranslucentOrPartialWindows() {
+        let primaryHeight: CGFloat = 900
+        let visibleCocoa = CGRect(x: 0, y: 50, width: 1440, height: 825)
+        let visibleCG = DesktopCoverage.cgRect(fromCocoa: visibleCocoa, primaryScreenHeight: primaryHeight)
+        XCTAssertEqual(visibleCG, CGRect(x: 0, y: 25, width: 1440, height: 825))
+
+        let maximized = DesktopCoverage.WindowRect(bounds: CGRect(x: 0, y: 25, width: 1440, height: 825), layer: 0, alpha: 1.0, isOnscreen: true)
+        let partial = DesktopCoverage.WindowRect(bounds: CGRect(x: 100, y: 100, width: 900, height: 600), layer: 0, alpha: 1.0, isOnscreen: true)
+        let translucent = DesktopCoverage.WindowRect(bounds: visibleCG, layer: 0, alpha: 0.85, isOnscreen: true)
+        let floatingLayer = DesktopCoverage.WindowRect(bounds: visibleCG, layer: 25, alpha: 1.0, isOnscreen: true)
+
+        XCTAssertTrue(DesktopCoverage.isDisplayCovered(visibleCGRect: visibleCG, by: [maximized]))
+        XCTAssertFalse(DesktopCoverage.isDisplayCovered(visibleCGRect: visibleCG, by: [partial]))
+        XCTAssertFalse(DesktopCoverage.isDisplayCovered(visibleCGRect: visibleCG, by: [translucent]))
+        XCTAssertFalse(DesktopCoverage.isDisplayCovered(visibleCGRect: visibleCG, by: [floatingLayer]))
     }
 
     @MainActor
@@ -549,6 +590,56 @@ final class WindowTests: XCTestCase {
         XCTAssertEqual(openedSettings, 1)
         activeMenu.performActionForItem(at: 3)
         XCTAssertEqual(quitCalls, 1)
+    }
+
+    @MainActor
+    func testMenuBarRightClickPopupHostsCompactlyWithoutStartingWork() {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        let model = AppModel()
+        let lightHost = NSHostingView(
+            rootView: WeatherContextMenuView(
+                model: model,
+                onOpenSettings: {},
+                onToggleWallpaper: {},
+                onQuitApp: {}
+            ).preferredColorScheme(.light)
+        )
+        lightHost.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThanOrEqual(lightHost.fittingSize.width, 186)
+        XCTAssertLessThan(lightHost.fittingSize.width, 280)
+        XCTAssertGreaterThan(lightHost.fittingSize.height, 90)
+        XCTAssertLessThan(lightHost.fittingSize.height, 160)
+
+        let darkHost = NSHostingView(
+            rootView: WeatherContextMenuView(
+                model: model,
+                onOpenSettings: {},
+                onToggleWallpaper: {},
+                onQuitApp: {}
+            ).preferredColorScheme(.dark)
+        )
+        darkHost.layoutSubtreeIfNeeded()
+        XCTAssertEqual(darkHost.fittingSize.width, lightHost.fittingSize.width, accuracy: 2)
+        XCTAssertEqual(darkHost.fittingSize.height, lightHost.fittingSize.height, accuracy: 2)
+        XCTAssertFalse(model.isFetching)
+        XCTAssertFalse(model.wallpaperActive)
+
+        XCTAssertEqual(
+            WeatherMenuBarController.classifyStatusButtonClick(type: .rightMouseDown, modifierFlags: []),
+            .secondary
+        )
+        XCTAssertEqual(
+            WeatherMenuBarController.classifyStatusButtonClick(type: .rightMouseUp, modifierFlags: []),
+            .ignore
+        )
+        XCTAssertEqual(
+            WeatherMenuBarController.classifyStatusButtonClick(type: .leftMouseUp, modifierFlags: []),
+            .primary
+        )
+        XCTAssertEqual(
+            WeatherMenuBarController.classifyStatusButtonClick(type: .leftMouseUp, modifierFlags: [.control]),
+            .secondary
+        )
     }
 
     @MainActor

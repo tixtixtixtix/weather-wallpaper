@@ -4,7 +4,7 @@ import WeatherCore
 struct CitySearchSheet: View {
     var onSelect: (City) -> Void
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var search = CitySearchModel()
+    @State private var search = CitySearchModel()
 
     var body: some View {
         NavigationStack {

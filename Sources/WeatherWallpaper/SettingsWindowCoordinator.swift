@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SwiftUI
 
 enum SettingsWindow {
@@ -9,12 +10,13 @@ enum SettingsWindow {
 }
 
 @MainActor
-final class SettingsWindowCoordinator: ObservableObject {
+@Observable
+final class SettingsWindowCoordinator {
     static let shared = SettingsWindowCoordinator()
 
-    var openWindowHandler: (() -> Void)?
-    private(set) weak var trackedWindow: NSWindow?
-    @Published private(set) var hasUserRequestedOpen = false
+    @ObservationIgnored var openWindowHandler: (() -> Void)?
+    @ObservationIgnored private(set) weak var trackedWindow: NSWindow?
+    private(set) var hasUserRequestedOpen = false
 
     func attach(window: NSWindow) {
         trackedWindow = window
@@ -79,9 +81,7 @@ final class SettingsWindowCoordinator: ObservableObject {
 struct SettingsWindowBridge: NSViewRepresentable {
     func makeNSView(context: Context) -> BridgeView { BridgeView() }
 
-    func updateNSView(_ nsView: BridgeView, context: Context) {
-        nsView.configureWindow()
-    }
+    func updateNSView(_ nsView: BridgeView, context: Context) {}
 
     final class BridgeView: NSView {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
