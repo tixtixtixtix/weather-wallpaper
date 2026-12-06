@@ -265,7 +265,8 @@ final class MetalResources {
         mipmaps.endEncoding()
         command.addCompletedHandler { buffer in
             if let error = buffer.error {
-                Self.logger.error("Noise volume generation failed: \(error.localizedDescription, privacy: .public)")
+                let nsError = error as NSError
+                Self.logger.error("Noise volume generation failed (\(nsError.domain, privacy: .public) code \(nsError.code)): \(error.localizedDescription, privacy: .private)")
             }
         }
         // Committed to the shared queue with default hazard tracking; subsequent render

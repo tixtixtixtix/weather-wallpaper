@@ -7,9 +7,7 @@ import XCTest
 final class UpdaterTests: XCTestCase {
     func testSparkleURLValidatorsEnforceHTTPSAndOfficialGitHubDomains() {
         let allowedDownloads = [
-            "https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.0.3/WeatherWallpaper-1.0.3.zip",
-            "https://objects.githubusercontent.com/github-production-release-asset-123/WeatherWallpaper-1.0.3.zip",
-            "https://release-assets.githubusercontent.com/github-production-release-asset-123/WeatherWallpaper-1.0.3.zip"
+            "https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.0.3/WeatherWallpaper-1.0.3.zip"
         ]
         for raw in allowedDownloads {
             XCTAssertTrue(
@@ -20,6 +18,8 @@ final class UpdaterTests: XCTestCase {
 
         let blockedDownloads = [
             "http://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.0.3/WeatherWallpaper-1.0.3.zip",
+            "https://objects.githubusercontent.com/github-production-release-asset-123/WeatherWallpaper-1.0.3.zip",
+            "https://release-assets.githubusercontent.com/github-production-release-asset-123/WeatherWallpaper-1.0.3.zip",
             "http://objects.githubusercontent.com/file.zip",
             "file:///Applications/Weather%20Wallpaper.app",
             "https://evilgithub.com/tixtixtixtix/weather-wallpaper/releases/download/v1.0.3/app.zip",
@@ -61,6 +61,46 @@ final class UpdaterTests: XCTestCase {
                 )
             }
         }
+
+        let validFileURL = URL(string: "https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.0.3/WeatherWallpaper-1.0.3.zip")!
+        let validFullNotesURL = URL(string: "https://github.com/tixtixtixtix/weather-wallpaper/releases/tag/v1.0.3")!
+        let evilURL = URL(string: "https://evil.example/install.dmg")!
+
+        XCTAssertNoThrow(
+            try SparkleUpdateController.validateAppcastItemURLs(
+                fileURL: validFileURL,
+                infoURL: nil,
+                releaseNotesURL: nil,
+                fullReleaseNotesURL: validFullNotesURL
+            )
+        )
+        // Block informational-only items lacking an enclosure download URL.
+        XCTAssertThrowsError(
+            try SparkleUpdateController.validateAppcastItemURLs(
+                fileURL: nil,
+                infoURL: validFullNotesURL,
+                releaseNotesURL: nil,
+                fullReleaseNotesURL: nil
+            )
+        )
+        // Block untrusted external infoURL.
+        XCTAssertThrowsError(
+            try SparkleUpdateController.validateAppcastItemURLs(
+                fileURL: validFileURL,
+                infoURL: evilURL,
+                releaseNotesURL: nil,
+                fullReleaseNotesURL: validFullNotesURL
+            )
+        )
+        // Block WebView releaseNotesURL even on github.com (must use signed inline Markdown).
+        XCTAssertThrowsError(
+            try SparkleUpdateController.validateAppcastItemURLs(
+                fileURL: validFileURL,
+                infoURL: nil,
+                releaseNotesURL: validFullNotesURL,
+                fullReleaseNotesURL: validFullNotesURL
+            )
+        )
     }
 
     func testInfoPlistAndEntitlementsContainHardenedSparkleConfiguration() throws {
@@ -297,5 +337,29 @@ final class UpdaterTests: XCTestCase {
         let stableSig = try XCTUnwrap(Data(base64Encoded: String(xml[Range(matches[1].range(at: 1), in: xml)!])))
         XCTAssertTrue(key.publicKey.isValidSignature(betaSig, for: betaPayload))
         XCTAssertTrue(key.publicKey.isValidSignature(stableSig, for: stablePayload))
+
+        // 5. Tampering with the merged appcast MUST fail closed and refuse to blind re-sign.
+        let tamperedXML = xml.replacingOccurrences(of: "Faster cloud rendering", with: "Injected phishing link")
+        let tamperedAppcastURL = tempDir.appendingPathComponent("tampered-appcast.xml")
+        try Data(tamperedXML.utf8).write(to: tamperedAppcastURL)
+
+        let tamperProc = Process()
+        tamperProc.executableURL = URL(fileURLWithPath: "/usr/bin/swift")
+        tamperProc.arguments = [
+            scriptURL.path, "appcast", betaArchiveURL.path,
+            "--short-version", "1.0.5",
+            "--build", "6",
+            "--merge", tamperedAppcastURL.path,
+            "--key-path", keyURL.path,
+            "--verify-public-key", pubKeyBase64,
+            "--output", tempDir.appendingPathComponent("out-tampered.xml").path
+        ]
+        var tamperEnv = ProcessInfo.processInfo.environment
+        tamperEnv["CLANG_MODULE_CACHE_PATH"] = "/tmp/clang-module-cache"
+        tamperProc.environment = tamperEnv
+        tamperProc.standardError = Pipe()
+        try tamperProc.run()
+        tamperProc.waitUntilExit()
+        XCTAssertNotEqual(tamperProc.terminationStatus, 0, "sign-release.swift must refuse to merge a tampered appcast")
     }
 }

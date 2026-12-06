@@ -23,9 +23,7 @@ final class SparkleUpdateController {
     nonisolated static let betaChannelName = "beta"
 
     nonisolated static let allowedDownloadHosts: Set<String> = [
-        "github.com",
-        "objects.githubusercontent.com",
-        "release-assets.githubusercontent.com"
+        "github.com"
     ]
     nonisolated static let expectedGitHubDownloadPathPrefix = "/tixtixtixtix/weather-wallpaper/releases/download/"
     nonisolated static let expectedGitHubReleaseNotesPathPrefix = "/tixtixtixtix/weather-wallpaper/releases/"
@@ -103,7 +101,8 @@ final class SparkleUpdateController {
         do {
             try updater.start()
         } catch {
-            Self.logger.error("Sparkle updater failed to start: \(error.localizedDescription, privacy: .public)")
+            let nsError = error as NSError
+            Self.logger.error("Sparkle updater failed to start (\(nsError.domain, privacy: .public) code \(nsError.code)): \(error.localizedDescription, privacy: .private)")
             isUpdaterActive = false
             canCheckForUpdates = false
             return
@@ -173,17 +172,13 @@ final class SparkleUpdateController {
         activationPolicy == .regular && immediateFocus
     }
 
-    /// Strict HTTPS + GitHub host/path validation for Sparkle enclosure URLs.
+    /// Strict HTTPS + GitHub host/path validation for Sparkle initial appcast enclosure URLs.
     nonisolated static func isAllowedUpdateDownloadURL(_ url: URL) -> Bool {
         guard let validated = validatedHTTPSGitHubURL(url, allowedHosts: allowedDownloadHosts) else {
             return false
         }
-        if validated.host == "github.com" {
-            guard validated.path.lowercased().hasPrefix(expectedGitHubDownloadPathPrefix.lowercased()) else {
-                return false
-            }
-        }
-        return true
+        return validated.host == "github.com" &&
+            validated.path.lowercased().hasPrefix(expectedGitHubDownloadPathPrefix.lowercased())
     }
 
     /// Strict HTTPS + GitHub Releases path validation for Sparkle release-notes URLs.
@@ -192,6 +187,55 @@ final class SparkleUpdateController {
             return false
         }
         return validated.path.lowercased().hasPrefix(expectedGitHubReleaseNotesPathPrefix.lowercased())
+    }
+
+    /// Validates all URL fields on a candidate Sparkle appcast item before proceeding:
+    /// - Requires a valid GitHub Releases archive enclosure URL (blocks informational-only items).
+    /// - Blocks external WebView `releaseNotesURL` (this app uses signed inline Markdown descriptions).
+    /// - Validates any `infoURL` or `fullReleaseNotesURL` strictly against this repository's Releases path.
+    nonisolated static func validateAppcastItemURLs(
+        fileURL: URL?,
+        infoURL: URL?,
+        releaseNotesURL: URL?,
+        fullReleaseNotesURL: URL?
+    ) throws {
+        guard let fileURL, isAllowedUpdateDownloadURL(fileURL) else {
+            throw NSError(
+                domain: "com.weatherwallpaper.mac.updater",
+                code: 1,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "Blocked untrusted or missing update download URL outside GitHub Releases."
+                ]
+            )
+        }
+        if let infoURL, !isAllowedReleaseNotesURL(infoURL) {
+            throw NSError(
+                domain: "com.weatherwallpaper.mac.updater",
+                code: 4,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "Blocked untrusted update info URL outside GitHub Releases."
+                ]
+            )
+        }
+        if releaseNotesURL != nil {
+            throw NSError(
+                domain: "com.weatherwallpaper.mac.updater",
+                code: 2,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "Blocked remote WebView release notes URL; updates must use inline signed release notes."
+                ]
+            )
+        }
+        if let fullNotesURL = fullReleaseNotesURL,
+           !isAllowedReleaseNotesURL(fullNotesURL) {
+            throw NSError(
+                domain: "com.weatherwallpaper.mac.updater",
+                code: 3,
+                userInfo: [
+                    NSLocalizedDescriptionKey: "Blocked untrusted full release notes URL outside GitHub Releases."
+                ]
+            )
+        }
     }
 
     nonisolated private static func validatedHTTPSGitHubURL(
@@ -286,36 +330,12 @@ private final class SparkleDelegateBridge: NSObject, SPUUpdaterDelegate, SPUStan
         shouldProceedWithUpdate updateItem: SUAppcastItem,
         updateCheck: SPUUpdateCheck
     ) throws {
-        if let fileURL = updateItem.fileURL,
-           !SparkleUpdateController.isAllowedUpdateDownloadURL(fileURL) {
-            throw NSError(
-                domain: "com.weatherwallpaper.mac.updater",
-                code: 1,
-                userInfo: [
-                    NSLocalizedDescriptionKey: "Blocked untrusted update download URL outside GitHub Releases."
-                ]
-            )
-        }
-        if let notesURL = updateItem.releaseNotesURL,
-           !SparkleUpdateController.isAllowedReleaseNotesURL(notesURL) {
-            throw NSError(
-                domain: "com.weatherwallpaper.mac.updater",
-                code: 2,
-                userInfo: [
-                    NSLocalizedDescriptionKey: "Blocked untrusted release notes URL outside GitHub Releases."
-                ]
-            )
-        }
-        if let fullNotesURL = updateItem.fullReleaseNotesURL,
-           !SparkleUpdateController.isAllowedReleaseNotesURL(fullNotesURL) {
-            throw NSError(
-                domain: "com.weatherwallpaper.mac.updater",
-                code: 3,
-                userInfo: [
-                    NSLocalizedDescriptionKey: "Blocked untrusted full release notes URL outside GitHub Releases."
-                ]
-            )
-        }
+        try SparkleUpdateController.validateAppcastItemURLs(
+            fileURL: updateItem.fileURL,
+            infoURL: updateItem.infoURL,
+            releaseNotesURL: updateItem.releaseNotesURL,
+            fullReleaseNotesURL: updateItem.fullReleaseNotesURL
+        )
     }
 
     func updaterWillRelaunchApplication(_ updater: SPUUpdater) {

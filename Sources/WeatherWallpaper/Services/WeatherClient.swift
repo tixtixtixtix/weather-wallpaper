@@ -4,9 +4,80 @@ import WeatherCore
 /// Open-Meteo's public, keyless endpoint for eligible non-commercial use.
 /// Data: CC BY 4.0. Commercial distribution must use an appropriately licensed endpoint.
 actor WeatherClient {
+    static let allowedHost = "api.open-meteo.com"
+    static let maxResponseBytes = 512 * 1024
+    static let maxHourlyCount = 48
+
     private let session: URLSession
+    private let ownsSession: Bool
     private var unsupportedLayerCities: Set<String> = []
-    init(session: URLSession = .shared) { self.session = session }
+
+    init(session: URLSession? = nil) {
+        if let session {
+            self.session = session
+            self.ownsSession = false
+        } else {
+            self.session = Self.makeHardenedSession()
+            self.ownsSession = true
+        }
+    }
+
+    deinit {
+        if ownsSession {
+            session.finishTasksAndInvalidate()
+        }
+    }
+
+    static func makeHardenedConfiguration() -> URLSessionConfiguration {
+        let config = URLSessionConfiguration.ephemeral
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.tlsMinimumSupportedProtocolVersion = .TLSv12
+        config.waitsForConnectivity = false
+        return config
+    }
+
+    static func makeHardenedSession() -> URLSession {
+        URLSession(
+            configuration: makeHardenedConfiguration(),
+            delegate: WeatherSessionDelegate(),
+            delegateQueue: nil
+        )
+    }
+
+    static func isAllowedResponseURL(_ url: URL?) -> Bool {
+        guard let url else { return false }
+        let raw = url.absoluteString
+        guard !raw.isEmpty,
+              !raw.contains("\\"),
+              raw.utf8.allSatisfy({ $0 >= 0x21 && $0 <= 0x7E }),
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return false
+        }
+        guard url.scheme?.lowercased() == "https",
+              components.scheme?.lowercased() == "https",
+              url.user == nil, url.password == nil,
+              components.user == nil, components.password == nil else {
+            return false
+        }
+        if let port = url.port ?? components.port, port != 443 {
+            return false
+        }
+        guard let urlHost = url.host,
+              let compHost = components.host,
+              urlHost.lowercased() == allowedHost,
+              compHost.lowercased() == allowedHost,
+              !urlHost.hasSuffix(".") else {
+            return false
+        }
+        let decodedPath = components.path.removingPercentEncoding ?? components.path
+        if decodedPath.split(separator: "/").contains(where: { $0 == ".." || $0 == "." }) {
+            return false
+        }
+        return components.path.hasPrefix("/v1/")
+    }
 
     static func requestURL(for city: City, includeCloudLayers: Bool = true) throws -> URL {
         var components = URLComponents(string: "https://api.open-meteo.com/v1/forecast")!
@@ -35,10 +106,31 @@ actor WeatherClient {
     private func fetch(for city: City, includeCloudLayers: Bool) async throws -> WeatherSnapshot {
         var request = URLRequest(url: try Self.requestURL(for: city, includeCloudLayers: includeCloudLayers))
         request.timeoutInterval = 25
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, response) = try await session.data(for: request)
+        let (bytes, response) = try await session.bytes(for: request)
         try Task.checkCancellation()
-        guard let response = response as? HTTPURLResponse else { throw WeatherFailure.invalidResponse }
+        guard let response = response as? HTTPURLResponse,
+              Self.isAllowedResponseURL(response.url) else {
+            throw WeatherFailure.invalidResponse
+        }
+        if (300..<400).contains(response.statusCode) {
+            throw WeatherFailure.invalidResponse
+        }
+        if response.expectedContentLength > Int64(Self.maxResponseBytes) {
+            throw WeatherFailure.invalidResponse
+        }
+        var data = Data()
+        if response.expectedContentLength > 0 {
+            data.reserveCapacity(min(Int(response.expectedContentLength), Self.maxResponseBytes))
+        }
+        for try await byte in bytes {
+            guard data.count < Self.maxResponseBytes else {
+                throw WeatherFailure.invalidResponse
+            }
+            data.append(byte)
+        }
+        try Task.checkCancellation()
         if response.statusCode == 400 && includeCloudLayers && Self.isUnsupportedCloudLayerResponse(data) {
             // Specialist fields must never prevent the core weather request from succeeding.
             unsupportedLayerCities.insert(city.id)
@@ -57,20 +149,33 @@ actor WeatherClient {
     /// Single-pass JSON decode off the main thread; malformed optional cloud-layer fields
     /// are ignored lossily without discarding valid weather data.
     static func decode(_ data: Data, for city: City, fetchedAt now: Date) throws -> WeatherSnapshot {
+        guard data.count <= Self.maxResponseBytes else { throw WeatherFailure.invalidResponse }
         let response = try JSONDecoder().decode(ForecastResponse.self, from: data)
         let current = response.current
         let hours = response.hourly
-        guard (60...3600).contains(current.interval), current.temperature_2m.isFinite,
+        guard (60...3600).contains(current.interval),
+              current.time.isFinite, abs(current.time) < 1e12,
+              current.temperature_2m.isFinite, (-120...100).contains(current.temperature_2m),
+              current.cloud_cover.isFinite,
+              current.precipitation.isFinite,
+              current.wind_speed_10m.isFinite, current.wind_speed_10m <= 200,
+              current.wind_direction_10m.isFinite,
+              current.visibility.map({ $0.isFinite && $0 <= 1_000_000 }) ?? true,
+              hours.time.count <= Self.maxHourlyCount,
               hours.time.count == hours.temperature_2m.count,
               hours.time.count == hours.weather_code.count,
               hours.time.count == hours.precipitation_probability.count,
               hours.time.count == hours.is_day.count else { throw WeatherFailure.invalidResponse }
+        let precipitationRate = max(0, current.precipitation) * 3600 / Double(current.interval)
+        guard precipitationRate.isFinite, precipitationRate <= 2_000 else {
+            throw WeatherFailure.invalidResponse
+        }
         let code = WeatherCode(current.weather_code)
         let currentDate = Date(timeIntervalSince1970: current.time)
         var cloudLayers = current.layerCoverage(at: currentDate)
         if cloudLayers == nil {
             // Only an hour at/before the current condition's valid time may describe its sky.
-            for i in hours.time.indices.reversed() where hours.time[i] <= current.time && current.time - hours.time[i] <= 3600 {
+            for i in hours.time.indices.reversed() where hours.time[i].isFinite && abs(hours.time[i]) < 1e12 && hours.time[i] <= current.time && current.time - hours.time[i] <= 3600 {
                 if let value = hours.layerCoverage(at: Date(timeIntervalSince1970: hours.time[i]), index: i) {
                     cloudLayers = value; break
                 }
@@ -79,26 +184,63 @@ actor WeatherClient {
         var outlook: [HourlyOutlook] = []
         outlook.reserveCapacity(6)
         for i in hours.time.indices where outlook.count < 6 {
+            guard hours.time[i].isFinite, abs(hours.time[i]) < 1e12 else {
+                throw WeatherFailure.invalidResponse
+            }
             let date = Date(timeIntervalSince1970: hours.time[i])
             guard date > now, let temperature = hours.temperature_2m[i],
+                  temperature.isFinite, (-120...100).contains(temperature),
                   let rawCode = hours.weather_code[i] else { continue }
             let condition = WeatherCode(rawCode)
+            let rawProbability = hours.precipitation_probability[i] ?? 0
+            let chance = rawProbability.isFinite ? max(0, min(1, rawProbability / 100)) : 0
             outlook.append(HourlyOutlook(date: date, kind: condition.kind,
                 symbolName: condition.symbol(isDaylight: hours.is_day[i] != 0),
                 temperatureCelsius: temperature,
-                precipitationChance: max(0, min(1, (hours.precipitation_probability[i] ?? 0) / 100))))
+                precipitationChance: chance))
         }
+        let defaultVisibility: Double = code.kind == .fog ? 1000 : 10_000
+        let safeVisibility = min(100_000, max(0, current.visibility ?? defaultVisibility))
         return WeatherSnapshot(
             cityID: city.id, observedAt: currentDate, fetchedAt: now,
             expiresAt: now.addingTimeInterval(15 * 60), kind: code.kind,
             conditionDescription: code.description, symbolName: code.symbol(isDaylight: current.is_day != 0),
             temperatureCelsius: current.temperature_2m, cloudCover: max(0, min(1, current.cloud_cover / 100)),
             // Current sums cover `interval` seconds (usually 900), not a full hour.
-            precipitationMillimetersPerHour: max(0, current.precipitation) * 3600 / Double(current.interval),
+            precipitationMillimetersPerHour: precipitationRate,
             windMetersPerSecond: max(0, current.wind_speed_10m), windDirectionDegrees: current.wind_direction_10m,
-            visibilityMeters: max(0, current.visibility ?? (code.kind == .fog ? 1000 : 10_000)),
+            visibilityMeters: safeVisibility,
             hourly: outlook, provider: .openMeteo, cloudLayers: cloudLayers, weatherCode: current.weather_code
         )
+    }
+}
+
+private final class WeatherSessionDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        completionHandler(.performDefaultHandling, nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard WeatherClient.isAllowedResponseURL(request.url) else {
+            completionHandler(nil)
+            return
+        }
+        var sanitized = URLRequest(url: request.url!)
+        sanitized.httpMethod = "GET"
+        sanitized.timeoutInterval = request.timeoutInterval
+        sanitized.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        sanitized.setValue("application/json", forHTTPHeaderField: "Accept")
+        completionHandler(sanitized)
     }
 }
 

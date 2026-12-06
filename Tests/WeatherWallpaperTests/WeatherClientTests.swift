@@ -122,6 +122,45 @@ final class WeatherClientTests: XCTestCase {
     }
 
     @MainActor
+    func testHardenedSessionAndResponseURLValidation() throws {
+        let config = WeatherClient.makeHardenedConfiguration()
+        XCTAssertNil(config.urlCache)
+        XCTAssertNil(config.httpCookieStorage)
+        XCTAssertFalse(config.httpShouldSetCookies)
+        XCTAssertEqual(config.tlsMinimumSupportedProtocolVersion, .TLSv12)
+
+        XCTAssertTrue(WeatherClient.isAllowedResponseURL(try WeatherClient.requestURL(for: city)))
+        XCTAssertFalse(WeatherClient.isAllowedResponseURL(URL(string: "http://api.open-meteo.com/v1/forecast")))
+        XCTAssertFalse(WeatherClient.isAllowedResponseURL(URL(string: "https://evil.example/v1/forecast")))
+        XCTAssertFalse(WeatherClient.isAllowedResponseURL(URL(string: "https://api.open-meteo.com:8443/v1/forecast")))
+        XCTAssertFalse(WeatherClient.isAllowedResponseURL(URL(string: "https://user:pass@api.open-meteo.com/v1/forecast")))
+        XCTAssertFalse(WeatherClient.isAllowedResponseURL(URL(string: "https://api.open-meteo.com/v1/../admin")))
+    }
+
+    @MainActor
+    func testDecodeRejectsExcessiveHourlyEntriesOverflowingPrecipitationAndOversizedPayloads() throws {
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture) as? [String: Any])
+        var current = try XCTUnwrap(object["current"] as? [String: Any])
+        current["precipitation"] = 1e308
+        object["current"] = current
+        XCTAssertThrowsError(try WeatherClient.decode(JSONSerialization.data(withJSONObject: object), for: city, fetchedAt: now))
+
+        var excessiveHourly = try XCTUnwrap(JSONSerialization.jsonObject(with: fixture) as? [String: Any])
+        let count = WeatherClient.maxHourlyCount + 1
+        excessiveHourly["hourly"] = [
+            "time": (0..<count).map { now.timeIntervalSince1970 + Double($0 * 3600) },
+            "temperature_2m": Array(repeating: 12.0, count: count),
+            "precipitation_probability": Array(repeating: 10.0, count: count),
+            "weather_code": Array(repeating: 0, count: count),
+            "is_day": Array(repeating: 1, count: count)
+        ]
+        XCTAssertThrowsError(try WeatherClient.decode(JSONSerialization.data(withJSONObject: excessiveHourly), for: city, fetchedAt: now))
+
+        let oversized = Data(repeating: 0x20, count: WeatherClient.maxResponseBytes + 1)
+        XCTAssertThrowsError(try WeatherClient.decode(oversized, for: city, fetchedAt: now))
+    }
+
+    @MainActor
     func testLiveOpenMeteoWithoutCredentialsWhenRequested() async throws {
         guard ProcessInfo.processInfo.environment["WEATHER_WALLPAPER_LIVE_WEATHER"] == "1" else {
             throw XCTSkip("Set WEATHER_WALLPAPER_LIVE_WEATHER=1 to make one real provider request")

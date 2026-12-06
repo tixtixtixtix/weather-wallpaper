@@ -58,6 +58,15 @@ fi
 
 codesign --verify --deep --strict "$APP_PATH"
 
+ENTITLEMENTS_XML="$(codesign -d --entitlements - --xml "$APP_PATH" 2>/dev/null || true)"
+if [[ -n "$ENTITLEMENTS_XML" ]]; then
+  GET_TASK_ALLOW="$(printf '%s' "$ENTITLEMENTS_XML" | plutil -extract 'com\.apple\.security\.get-task-allow' raw - 2>/dev/null || true)"
+  if [[ "$GET_TASK_ALLOW" == "true" ]]; then
+    echo "error: Refusing to package/sign a bundle with com.apple.security.get-task-allow=true" >&2
+    exit 1
+  fi
+fi
+
 mkdir -p "$DIST_DIR"
 ARCHIVE_NAME="WeatherWallpaper-${VERSION}.zip"
 ARCHIVE_PATH="$DIST_DIR/$ARCHIVE_NAME"

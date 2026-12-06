@@ -5,7 +5,9 @@ import os
 import subprocess
 import sys
 
-SKILL_AB = '/Users/dani/.gemini/config/skills/bentokit/apple-bento'
+SKILL_AB = os.environ.get('BENTOKIT_APPLE_BENTO_DIR')
+if not SKILL_AB:
+    sys.exit('error: set BENTOKIT_APPLE_BENTO_DIR to your local bentokit/apple-bento directory')
 SYM2SVG = os.path.join(SKILL_AB, 'bin', 'sym2svg')
 MAKE_ICON = os.path.join(SKILL_AB, 'tools', 'make_icon.py')
 

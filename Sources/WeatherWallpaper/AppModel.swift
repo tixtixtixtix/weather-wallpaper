@@ -282,7 +282,8 @@ final class AppModel {
                 self.nextRefresh = Date().addingTimeInterval(RefreshPolicy.retryDelay(failureCount: self.failures))
                 self.weatherIssue = WeatherFailure(error: error)
                 if self.weatherIssue == .http(429) { self.nextRefresh = Date().addingTimeInterval(30 * 60) }
-                self.logger.error("Open-Meteo: \(error.localizedDescription, privacy: .public)")
+                let nsError = error as NSError
+                self.logger.error("Open-Meteo (\(nsError.domain, privacy: .public) code \(nsError.code)): \(error.localizedDescription, privacy: .private)")
             }
             self.isFetching = false
             self.weatherTask = nil
@@ -497,7 +498,8 @@ final class AppModel {
             do {
                 try Persistence.save(value)
             } catch {
-                logger.error("Weather cache write failed: \(error.localizedDescription, privacy: .public)")
+                let nsError = error as NSError
+                logger.error("Weather cache write failed (\(nsError.domain, privacy: .public) code \(nsError.code)): \(error.localizedDescription, privacy: .private)")
                 await MainActor.run { [weak self] in
                     self?.cacheWarning = "Weather is live, but its offline cache couldn't be saved."
                 }

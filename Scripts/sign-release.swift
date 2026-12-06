@@ -218,14 +218,80 @@ func verifySignedAppcast(_ data: Data, publicKey: Curve25519.Signing.PublicKey) 
     }
 }
 
-/// Loads existing `<item>...</item>` XML fragments from an existing appcast (excluding any
-/// item matching `replacingBuildVersion` so re-signing a build replaces it in place).
-func loadMergedItemFragments(from path: String, replacingBuildVersion: String) throws -> [String] {
+func isAllowedGitHubReleaseURL(_ raw: String, requiredPathPrefix: String) -> Bool {
+    guard !raw.isEmpty,
+          !raw.contains("\\"),
+          raw.utf8.allSatisfy({ $0 >= 0x21 && $0 <= 0x7E }),
+          let url = URL(string: raw),
+          let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+          url.scheme?.lowercased() == "https",
+          components.scheme?.lowercased() == "https",
+          url.user == nil, url.password == nil,
+          components.user == nil, components.password == nil,
+          (url.port ?? components.port ?? 443) == 443,
+          url.host?.lowercased() == "github.com",
+          components.host?.lowercased() == "github.com" else {
+        return false
+    }
+    let decodedPath = components.path.removingPercentEncoding ?? components.path
+    if decodedPath.split(separator: "/").contains(where: { $0 == ".." || $0 == "." }) {
+        return false
+    }
+    return components.path.lowercased().hasPrefix(requiredPathPrefix.lowercased())
+}
+
+func validateMergedAppcastItem(_ element: XMLElement) throws {
+    let children = element.children?.compactMap { $0 as? XMLElement } ?? []
+    let expectedDownloadPrefix = "/tixtixtixtix/weather-wallpaper/releases/download/"
+    let expectedReleasesPrefix = "/tixtixtixtix/weather-wallpaper/releases/"
+
+    for child in children {
+        let name = child.name ?? ""
+        let local = child.localName ?? ""
+        if name == "link" || local == "link" {
+            throw CLIError.message("Refusing to merge appcast item containing a <link> (infoURL) element.")
+        }
+        if name == "sparkle:releaseNotesLink" || local == "releaseNotesLink" {
+            throw CLIError.message("Refusing to merge appcast item containing a <sparkle:releaseNotesLink> element.")
+        }
+        if name == "sparkle:fullReleaseNotesLink" || local == "fullReleaseNotesLink" {
+            let linkText = (child.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard isAllowedGitHubReleaseURL(linkText, requiredPathPrefix: expectedReleasesPrefix) else {
+                throw CLIError.message("Refusing to merge appcast item with disallowed fullReleaseNotesLink: \(linkText)")
+            }
+        }
+    }
+
+    guard let enclosure = children.first(where: { $0.name == "enclosure" || $0.localName == "enclosure" }) else {
+        throw CLIError.message("Refusing to merge appcast item missing an <enclosure> element.")
+    }
+    guard let urlString = enclosure.attribute(forName: "url")?.stringValue,
+          isAllowedGitHubReleaseURL(urlString, requiredPathPrefix: expectedDownloadPrefix) else {
+        throw CLIError.message("Refusing to merge appcast item with disallowed enclosure URL.")
+    }
+    let edSigAttr = enclosure.attribute(forName: "sparkle:edSignature")?.stringValue
+        ?? enclosure.attributes?.first(where: { $0.localName == "edSignature" })?.stringValue
+    guard let edSig = edSigAttr,
+          let sigBytes = Data(base64Encoded: edSig.trimmingCharacters(in: .whitespacesAndNewlines)),
+          sigBytes.count == 64 else {
+        throw CLIError.message("Refusing to merge appcast item missing a valid 64-byte Base64 sparkle:edSignature.")
+    }
+}
+
+/// Loads existing `<item>...</item>` XML fragments from an existing signed appcast
+/// (verifying its Ed25519 signature and item URLs first, and excluding any item matching
+/// `replacingBuildVersion` so re-signing a build replaces it in place).
+func loadMergedItemFragments(
+    from path: String,
+    replacingBuildVersion: String,
+    verifyingWith publicKey: Curve25519.Signing.PublicKey
+) throws -> [String] {
     let resolved = expandTilde(path)
     guard FileManager.default.fileExists(atPath: resolved) else {
         return []
     }
     let rawData = try Data(contentsOf: URL(fileURLWithPath: resolved))
+    try verifySignedAppcast(rawData, publicKey: publicKey)
     let (unsignedContent, _, _) = extractSignedAppcast(rawData)
     let document = try XMLDocument(data: unsignedContent, options: [.nodeLoadExternalEntitiesNever, .nodePreserveWhitespace])
     let items = try document.nodes(forXPath: "/rss/channel/item")
@@ -241,6 +307,7 @@ func loadMergedItemFragments(from path: String, replacingBuildVersion: String) t
            existingBuild == replacingBuildVersion {
             continue
         }
+        try validateMergedAppcastItem(element)
         // Normalize indentation cleanly inside `<channel>`.
         let rawXML = element.xmlString(options: [.nodePreserveWhitespace])
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -412,7 +479,11 @@ func run() throws {
 
         var allItems = [newItem]
         if let mergePath {
-            let previous = try loadMergedItemFragments(from: mergePath, replacingBuildVersion: buildVersion)
+            let previous = try loadMergedItemFragments(
+                from: mergePath,
+                replacingBuildVersion: buildVersion,
+                verifyingWith: expectedPublicKey ?? key.publicKey
+            )
             allItems.append(contentsOf: previous)
         }
         if allItems.count > maxRetainedAppcastItems {
