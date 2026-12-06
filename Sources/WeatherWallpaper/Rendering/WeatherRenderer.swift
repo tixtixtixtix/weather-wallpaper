@@ -41,7 +41,7 @@ struct WidgetRainUniforms {
 
 /// Packed header + fixed-capacity records mirrored by WidgetRainLayout in Metal.
 struct WidgetRainLayoutUniforms {
-    var vectors: [SIMD4<Float>]
+    private(set) var vectors: [SIMD4<Float>]
     var count: Int { Int(vectors[0].x) }
     var showsGuide: Bool { vectors[0].y > 0 }
     static let disabled = WidgetRainLayoutUniforms(areas: [],screenHeight: 1,guide: false,animated: false)

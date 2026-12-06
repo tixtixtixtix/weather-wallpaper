@@ -59,13 +59,29 @@ final class SceneCompositor {
     var historyReprojectedFrames: Int { frameHistory?.reprojectedFrames ?? 0 }
     var bloomBytes: Int { (emission?.allocatedSize ?? 0) + (blurred?.allocatedSize ?? 0) }
 
+    nonisolated private static var defaultLightCacheEnabled: Bool {
+        #if DEBUG || SWIFT_PACKAGE
+        ProcessInfo.processInfo.environment["WEATHER_WALLPAPER_LIGHT_CACHE_REVIEW"] == "1"
+        #else
+        false
+        #endif
+    }
+
+    nonisolated private static var defaultCloudHistoryEnabled: Bool {
+        #if DEBUG || SWIFT_PACKAGE
+        ProcessInfo.processInfo.environment["WEATHER_WALLPAPER_CLOUD_HISTORY_REVIEW"] == "1"
+        #else
+        false
+        #endif
+    }
+
     init(resources: MetalResources, cloudPipeline: MTLRenderPipelineState? = nil,
          convectiveCloudPipeline: MTLRenderPipelineState? = nil,
          iceCloudPipeline: MTLRenderPipelineState? = nil,
          atmospherePipeline: MTLRenderPipelineState? = nil, atmosphereEmissionPipeline: MTLRenderPipelineState? = nil,
          particlePipeline: MTLRenderPipelineState? = nil, usesQuadStrips: Bool = true,
-         useLightCache: Bool = ProcessInfo.processInfo.environment["WEATHER_WALLPAPER_LIGHT_CACHE_REVIEW"] == "1",
-         useCloudHistory: Bool = ProcessInfo.processInfo.environment["WEATHER_WALLPAPER_CLOUD_HISTORY_REVIEW"] == "1") {
+         useLightCache: Bool = SceneCompositor.defaultLightCacheEnabled,
+         useCloudHistory: Bool = SceneCompositor.defaultCloudHistoryEnabled) {
         self.resources = resources
         self.cloudPipelineOverride = cloudPipeline
         self.convectiveCloudPipelineOverride = convectiveCloudPipeline ?? cloudPipeline
@@ -133,8 +149,9 @@ final class SceneCompositor {
 
     private func drawLightning(_ encoder: MTLRenderCommandEncoder, uniforms: inout ShaderUniforms, emission: Bool) {
         guard uniforms.lightning.z > 0.001, uniforms.options.y > 0,
-              let lightningBuffer, lightningCount > 0 else { return }
-        encoder.setRenderPipelineState(emission ? resources.lightningEmissionPipeline : resources.lightningPipeline)
+              let lightningBuffer, lightningCount > 0,
+              let pipeline = emission ? resources.lightningEmissionPipeline : resources.lightningPipeline else { return }
+        encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<ShaderUniforms>.stride, index: 0)
         encoder.setVertexBuffer(lightningBuffer, offset: 0, index: 1)
         if uniforms.rendering.z < 0.5 {
@@ -221,9 +238,11 @@ final class SceneCompositor {
                         lightDepth = resources.device.makeTexture(descriptor: descriptor)
                         lightDepth?.label = "Bounded cloud light depth (no history)"
                     }
-                    if let lightDepth, let compute = buffer.makeComputeCommandEncoder() {
+                    if let lightDepth,
+                       let lightDepthPipeline = resources.cloudLightDepthPipeline,
+                       let compute = buffer.makeComputeCommandEncoder() {
                         compute.label = "Cloud light-depth cache"
-                        compute.setComputePipelineState(resources.cloudLightDepthPipeline)
+                        compute.setComputePipelineState(lightDepthPipeline)
                         compute.setBytes(&uniforms,length: MemoryLayout<ShaderUniforms>.stride,index: 0)
                         compute.setTexture(lightDepth,index: 0)
                         compute.setTexture(resources.noiseVolume,index: 1)
@@ -405,16 +424,18 @@ final class SceneCompositor {
         encoder.setFragmentTexture(cloudLayer, index: 3)
         encoder.setFragmentTexture(resources.noiseVolume,index: 4)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        if uniforms.rendering.z < 0.5 && (uniforms.clouds.x > 0.001 || uniforms.clouds.w > 0.001) {
-            encoder.setRenderPipelineState(resources.cloudPipeline)
+        if uniforms.rendering.z < 0.5 && (uniforms.clouds.x > 0.001 || uniforms.clouds.w > 0.001),
+           let cloudPipeline = resources.cloudPipeline {
+            encoder.setRenderPipelineState(cloudPipeline)
             encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: 24)
         }
-        if let meteor, uniforms.rendering.z > 0.5, meteor.intensity > 0 {
+        if let meteor, uniforms.rendering.z > 0.5, meteor.intensity > 0,
+           let meteorPipeline = resources.meteorPipeline {
             // Small capped exposure smear in height units; speed does not stretch the path.
             var draw = MeteorDraw(headDirection: SIMD4(meteor.head.x,meteor.head.y,meteor.direction.x,meteor.direction.y),
                 train: SIMD4(meteor.trainLength,0.75 / Float(texture.height),
                              min(0.006,meteor.speed / Float(max(15,framesPerSecond)) * 0.18),meteor.intensity))
-            encoder.setRenderPipelineState(resources.meteorPipeline)
+            encoder.setRenderPipelineState(meteorPipeline)
             encoder.setVertexBytes(&uniforms,length: MemoryLayout<ShaderUniforms>.stride,index: 0)
             encoder.setVertexBytes(&draw,length: MemoryLayout<MeteorDraw>.stride,index: 1)
             encoder.setFragmentBytes(&draw,length: MemoryLayout<MeteorDraw>.stride,index: 1)
@@ -425,8 +446,9 @@ final class SceneCompositor {
         let snow = Int(uniforms.weather.y * 550 * uniforms.options.x)
         if rain > 0 || snow > 0 || widget.showsGuide {
             widget.vectors.withUnsafeBytes { bytes in
-                encoder.setVertexBytes(bytes.baseAddress!,length: bytes.count,index: 2)
-                encoder.setFragmentBytes(bytes.baseAddress!,length: bytes.count,index: 2)
+                guard let base = bytes.baseAddress, !bytes.isEmpty else { return }
+                encoder.setVertexBytes(base,length: bytes.count,index: 2)
+                encoder.setFragmentBytes(base,length: bytes.count,index: 2)
             }
         }
         if rain > 0 || snow > 0 {

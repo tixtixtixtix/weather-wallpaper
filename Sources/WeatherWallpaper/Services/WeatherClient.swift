@@ -39,9 +39,13 @@ actor WeatherClient {
         return config
     }
 
-    static func makeHardenedSession() -> URLSession {
-        URLSession(
-            configuration: makeHardenedConfiguration(),
+    static func makeHardenedSession(protocolClasses: [AnyClass]? = nil) -> URLSession {
+        let config = makeHardenedConfiguration()
+        if let protocolClasses {
+            config.protocolClasses = protocolClasses
+        }
+        return URLSession(
+            configuration: config,
             delegate: WeatherSessionDelegate(),
             delegateQueue: nil
         )
@@ -231,11 +235,12 @@ private final class WeatherSessionDelegate: NSObject, URLSessionTaskDelegate, @u
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        guard WeatherClient.isAllowedResponseURL(request.url) else {
+        guard let targetURL = request.url,
+              WeatherClient.isAllowedResponseURL(targetURL) else {
             completionHandler(nil)
             return
         }
-        var sanitized = URLRequest(url: request.url!)
+        var sanitized = URLRequest(url: targetURL)
         sanitized.httpMethod = "GET"
         sanitized.timeoutInterval = request.timeoutInterval
         sanitized.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData

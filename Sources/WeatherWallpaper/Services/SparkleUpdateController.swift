@@ -11,7 +11,9 @@ import Sparkle
 /// - Requires both a cryptographically signed feed (`SURequireSignedFeed = true`) and pre-extraction archive EdDSA verification
 ///   (`SUVerifyUpdateBeforeExtraction = true`) against `SUPublicEDKey` in `Info.plist`.
 /// - Validates that update enclosure and release-notes URLs use HTTPS on GitHub's official domains for this repository.
-/// - Never silently auto-installs without user consent (`SUAllowsAutomaticUpdates = false`, `SUAutomaticallyUpdate = false`).
+/// - Never silently auto-installs without user consent (`SUAllowsAutomaticUpdates = false`, `SUAutomaticallyUpdate = false`),
+///   never sends hardware/OS telemetry (`SUSendProfileInfo = false`), and relies on ATS (no ATS exceptions) plus pre-extraction
+///   Ed25519 verification (`SUVerifyUpdateBeforeExtraction = true`) across GitHub's CDN download redirects.
 /// - Supports Sparkle gentle scheduled update reminders so menu-bar (`.accessory`) mode never strands background alerts behind other apps.
 @MainActor
 @Observable
@@ -87,6 +89,8 @@ final class SparkleUpdateController {
         )
         let updater = controller.updater
         _ = updater.clearFeedURLFromUserDefaults()
+        // Explicitly override any UserDefaults `SUSendProfileInfo` value so no hardware/OS telemetry is sent.
+        updater.sendsSystemProfile = false
 
         // One-time migration from the pre-Sparkle preference store without clobbering
         // Sparkle's own `SUEnableAutomaticChecks` UserDefaults or CLI overrides.

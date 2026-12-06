@@ -1,6 +1,7 @@
 import AppKit
 import CryptoKit
 import Foundation
+import MediaAccessibility
 import XCTest
 @testable import WeatherWallpaper
 
@@ -121,6 +122,9 @@ final class UpdaterTests: XCTestCase {
         XCTAssertEqual(plist["SUScheduledCheckInterval"] as? Int, 86_400)
         XCTAssertEqual(plist["SUAllowsAutomaticUpdates"] as? Bool, false)
         XCTAssertEqual(plist["SUAutomaticallyUpdate"] as? Bool, false)
+        XCTAssertEqual(plist["SUSendProfileInfo"] as? Bool, false)
+        XCTAssertNil(plist["NSAppTransportSecurity"], "Must not weaken macOS App Transport Security")
+        XCTAssertNil(plist["CFBundleURLTypes"], "App must not expose unauthenticated custom URL schemes")
 
         let rawKey = try XCTUnwrap(plist["SUPublicEDKey"] as? String)
         let keyBytes = try XCTUnwrap(Data(base64Encoded: rawKey))
@@ -134,6 +138,34 @@ final class UpdaterTests: XCTestCase {
         )
         XCTAssertEqual(entitlements["com.apple.security.app-sandbox"] as? Bool, false)
         XCTAssertEqual(entitlements["com.apple.security.cs.disable-library-validation"] as? Bool, true)
+
+        let pbxprojURL = repoRoot.appendingPathComponent("WeatherWallpaper.xcodeproj/project.pbxproj")
+        let pbxproj = try String(contentsOf: pbxprojURL, encoding: .utf8)
+        XCTAssertTrue(
+            pbxproj.contains("CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;"),
+            "Release target must disable Xcode base entitlement injection (prevents get-task-allow=true)"
+        )
+    }
+
+    @MainActor
+    func testAppModelDeallocationWithoutStopSafelyUnregistersCFNotificationObserver() {
+        weak var weakModel: AppModel?
+        autoreleasepool {
+            let model = AppModel()
+            weakModel = model
+            model.start()
+            // Intentionally omit `model.stop()` to verify deinit unregisters CFNotificationCenter safely.
+        }
+        XCTAssertNil(weakModel, "AppModel must not have retain cycles after start()")
+
+        // Posting the observed local CFNotification after deallocation must not crash (no dangling pointer / UAF).
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetLocalCenter(),
+            CFNotificationName(kMADimFlashingLightsChangedNotification),
+            nil,
+            nil,
+            true
+        )
     }
 
     func testGentleScheduledUpdatePresentationPolicyDefersInMenuBarAccessoryMode() {
@@ -361,5 +393,75 @@ final class UpdaterTests: XCTestCase {
         try tamperProc.run()
         tamperProc.waitUntilExit()
         XCTAssertNotEqual(tamperProc.terminationStatus, 0, "sign-release.swift must refuse to merge a tampered appcast")
+
+        // 6. Even a validly signed merged appcast containing <link>, <sparkle:releaseNotesLink>,
+        //    or an off-repo enclosure URL MUST be rejected on merge.
+        func writeValidlySignedAppcast(itemXML: String, to destination: URL) throws {
+            let unsigned = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+              <channel>
+                <title>Weather Wallpaper Updates</title>
+            \(itemXML)
+              </channel>
+            </rss>
+
+            """
+            let unsignedData = Data(unsigned.utf8)
+            let sig = try key.signature(for: unsignedData).base64EncodedString()
+            let signed = unsigned + "<!-- sparkle-signatures:\nedSignature: \(sig)\nlength: \(unsignedData.count)\n-->\n"
+            try Data(signed.utf8).write(to: destination)
+        }
+
+        let validSigB64 = try key.signature(for: stablePayload).base64EncodedString()
+        let disallowedSignedFeeds: [(String, String)] = [
+            ("info-link", """
+                <item>
+                  <title>Version 1.0.3</title>
+                  <sparkle:version>4</sparkle:version>
+                  <link>https://evil.example/phish.dmg</link>
+                  <enclosure url="\(expectedStableURL)" length="\(stablePayload.count)" type="application/octet-stream" sparkle:edSignature="\(validSigB64)" />
+                </item>
+            """),
+            ("webview-notes", """
+                <item>
+                  <title>Version 1.0.3</title>
+                  <sparkle:version>4</sparkle:version>
+                  <sparkle:releaseNotesLink>https://github.com/tixtixtixtix/weather-wallpaper/releases/tag/v1.0.3</sparkle:releaseNotesLink>
+                  <enclosure url="\(expectedStableURL)" length="\(stablePayload.count)" type="application/octet-stream" sparkle:edSignature="\(validSigB64)" />
+                </item>
+            """),
+            ("off-repo-enclosure", """
+                <item>
+                  <title>Version 1.0.3</title>
+                  <sparkle:version>4</sparkle:version>
+                  <enclosure url="https://objects.githubusercontent.com/attacker/evil.zip" length="\(stablePayload.count)" type="application/octet-stream" sparkle:edSignature="\(validSigB64)" />
+                </item>
+            """)
+        ]
+
+        for (label, itemXML) in disallowedSignedFeeds {
+            let badFeedURL = tempDir.appendingPathComponent("bad-\(label).xml")
+            try writeValidlySignedAppcast(itemXML: itemXML, to: badFeedURL)
+
+            let mergeProc = Process()
+            mergeProc.executableURL = URL(fileURLWithPath: "/usr/bin/swift")
+            mergeProc.arguments = [
+                scriptURL.path, "appcast", betaArchiveURL.path,
+                "--short-version", "1.0.6",
+                "--build", "7",
+                "--merge", badFeedURL.path,
+                "--key-path", keyURL.path,
+                "--verify-public-key", pubKeyBase64,
+                "--output", tempDir.appendingPathComponent("out-\(label).xml").path
+            ]
+            var mergeEnv = ProcessInfo.processInfo.environment
+            mergeEnv["CLANG_MODULE_CACHE_PATH"] = "/tmp/clang-module-cache"
+            mergeProc.environment = mergeEnv
+            mergeProc.standardError = Pipe()
+            try mergeProc.run()
+            mergeProc.waitUntilExit()
+            XCTAssertNotEqual(mergeProc.terminationStatus, 0, "sign-release.swift must refuse to merge disallowed item: \(label)")
+        }
     }
 }

@@ -1,7 +1,78 @@
+import Darwin
 import Foundation
 import WeatherCore
 import XCTest
 @testable import WeatherWallpaper
+
+private final class MockWeatherURLProtocol: URLProtocol {
+    enum Behavior {
+        case success(Data)
+        case redirect(URL)
+        case oversizedStream(Int)
+    }
+
+    private static let lock = NSLock()
+    private static var behavior: Behavior = .success(Data())
+    private static var requestedURLs: [URL] = []
+
+    static func configure(_ next: Behavior) {
+        lock.lock()
+        behavior = next
+        requestedURLs = []
+        lock.unlock()
+    }
+
+    static func recordedURLs() -> [URL] {
+        lock.lock()
+        defer { lock.unlock() }
+        return requestedURLs
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        Self.lock.lock()
+        Self.requestedURLs.append(url)
+        let current = Self.behavior
+        Self.lock.unlock()
+
+        switch current {
+        case let .success(data):
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                           headerFields: ["Content-Type": "application/json"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+
+        case let .redirect(target):
+            let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: "HTTP/1.1",
+                                           headerFields: ["Location": target.absoluteString])!
+            client?.urlProtocol(self, wasRedirectedTo: URLRequest(url: target), redirectResponse: response)
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+
+        case let .oversizedStream(byteCount):
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                           headerFields: ["Content-Type": "application/json"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            let chunk = Data(repeating: 0x20, count: 64 * 1024)
+            var sent = 0
+            while sent < byteCount {
+                let remaining = min(chunk.count, byteCount - sent)
+                client?.urlProtocol(self, didLoad: chunk.prefix(remaining))
+                sent += remaining
+            }
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+
+    override func stopLoading() {}
+}
 
 final class WeatherClientTests: XCTestCase {
     private let city = City(name: "London", region: "UK", latitude: 51.5074, longitude: -0.1278,
@@ -158,6 +229,93 @@ final class WeatherClientTests: XCTestCase {
 
         let oversized = Data(repeating: 0x20, count: WeatherClient.maxResponseBytes + 1)
         XCTAssertThrowsError(try WeatherClient.decode(oversized, for: city, fetchedAt: now))
+    }
+
+    @MainActor
+    func testFetchBlocksOffHostAndHTTPDowngradeRedirectsAndOversizedStreams() async throws {
+        let session = WeatherClient.makeHardenedSession(protocolClasses: [MockWeatherURLProtocol.self])
+        defer { session.finishTasksAndInvalidate() }
+        let client = WeatherClient(session: session)
+
+        // 1. Valid 200 JSON from api.open-meteo.com succeeds.
+        MockWeatherURLProtocol.configure(.success(fixture))
+        let snapshot = try await client.fetch(for: city)
+        XCTAssertEqual(snapshot.cityID, city.id)
+
+        // 2. Off-host HTTPS redirect must be blocked without contacting the redirected host.
+        let evilHost = URL(string: "https://evil.example/v1/forecast")!
+        MockWeatherURLProtocol.configure(.redirect(evilHost))
+        do {
+            _ = try await client.fetch(for: city)
+            XCTFail("Expected off-host redirect to fail")
+        } catch let error as WeatherFailure {
+            XCTAssertEqual(error, .invalidResponse)
+        }
+        XCTAssertFalse(MockWeatherURLProtocol.recordedURLs().contains(where: { $0.host == "evil.example" }))
+
+        // 3. HTTP downgrade redirect must be blocked without sending a cleartext request.
+        let httpDowngrade = URL(string: "http://api.open-meteo.com/v1/forecast")!
+        MockWeatherURLProtocol.configure(.redirect(httpDowngrade))
+        do {
+            _ = try await client.fetch(for: city)
+            XCTFail("Expected HTTP downgrade redirect to fail")
+        } catch let error as WeatherFailure {
+            XCTAssertEqual(error, .invalidResponse)
+        }
+        XCTAssertFalse(MockWeatherURLProtocol.recordedURLs().contains(where: { $0.scheme == "http" }))
+
+        // 4. Mid-stream payload exceeding maxResponseBytes must abort with invalidResponse.
+        MockWeatherURLProtocol.configure(.oversizedStream(WeatherClient.maxResponseBytes + 4096))
+        do {
+            _ = try await client.fetch(for: city)
+            XCTFail("Expected oversized streaming response to fail")
+        } catch let error as WeatherFailure {
+            XCTAssertEqual(error, .invalidResponse)
+        }
+    }
+
+    @MainActor
+    func testPersistenceEnforcesPermissionsRejectsSymlinksAndOversizedCache() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("WeatherPersistenceSec-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let cacheDir = tempDir.appendingPathComponent("cache", isDirectory: true)
+        let cacheFile = cacheDir.appendingPathComponent("weather-v1.json")
+        let snapshot = try WeatherClient.decode(fixture, for: city, fetchedAt: now)
+
+        try Persistence.save(snapshot, to: cacheFile)
+
+        var dirStat = stat()
+        XCTAssertEqual(lstat(cacheDir.path, &dirStat), 0)
+        XCTAssertEqual(dirStat.st_mode & 0o777, 0o700, "Cache directory must be owner-only (0700)")
+
+        var fileStat = stat()
+        XCTAssertEqual(lstat(cacheFile.path, &fileStat), 0)
+        XCTAssertEqual(fileStat.st_mode & 0o777, 0o600, "Cache file must be owner-only (0600)")
+
+        let reloaded = Persistence.loadSnapshot(for: city, from: cacheFile)
+        XCTAssertEqual(reloaded?.cityID, city.id)
+
+        // Symlink must be refused on read (O_NOFOLLOW) and replaced—never followed—on write.
+        let targetFile = tempDir.appendingPathComponent("outside-target.json")
+        try Data("sentinel".utf8).write(to: targetFile)
+        let symlinkFile = cacheDir.appendingPathComponent("symlink-weather.json")
+        try FileManager.default.createSymbolicLink(at: symlinkFile, withDestinationURL: targetFile)
+
+        XCTAssertNil(Persistence.loadSnapshot(for: city, from: symlinkFile), "Symlink cache file must be rejected")
+
+        try Persistence.save(snapshot, to: symlinkFile)
+        XCTAssertEqual(try String(contentsOf: targetFile, encoding: .utf8), "sentinel", "Save must never write through destination symlinks")
+        var replacedStat = stat()
+        XCTAssertEqual(lstat(symlinkFile.path, &replacedStat), 0)
+        XCTAssertEqual(replacedStat.st_mode & S_IFMT, S_IFREG)
+        XCTAssertEqual(replacedStat.st_mode & 0o777, 0o600)
+
+        // Oversized cache file must be rejected before decoding.
+        let oversizedFile = cacheDir.appendingPathComponent("oversized.json")
+        try Data(repeating: 0x20, count: Persistence.maxCachedSnapshotBytes + 64).write(to: oversizedFile)
+        XCTAssertNil(Persistence.loadSnapshot(for: city, from: oversizedFile))
     }
 
     @MainActor

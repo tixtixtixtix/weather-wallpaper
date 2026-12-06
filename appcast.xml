@@ -9,6 +9,18 @@ IMPORTANT: This file was signed by Sparkle EdDSA. Any modifications require re-s
     <description>Signed software updates for Weather Wallpaper.</description>
     <language>en</language>
     <item>
+      <title>Version 1.0.5</title>
+      <pubDate>Sun, 06 Dec 2026 19:21:41 +0000</pubDate>
+      <sparkle:version>6</sparkle:version>
+      <sparkle:shortVersionString>1.0.5</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description sparkle:format="markdown">- Eliminated all `try!`, `as!`, and fallible Metal/CoreText force-unwraps across the app, and fixed `CFNotificationCenter` observer teardown so `AppModel` cleans up safely in `deinit`
+- Hardened offline weather cache storage (`0700`/`0600` permissions, `O_NOFOLLOW` symlink rejection, 256 KiB read cap, atomic temp-file writes, and serialized background saves)
+- Explicitly disabled Sparkle system profile telemetry (`SUSendProfileInfo = false`), hardened `Scripts/release.sh` with strict metadata validation and absolute tool paths, and added automated security tests</description>
+      <sparkle:fullReleaseNotesLink>https://github.com/tixtixtixtix/weather-wallpaper/releases/tag/v1.0.5</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.0.5/WeatherWallpaper-1.0.5.zip" length="12365690" type="application/octet-stream" sparkle:edSignature="Jm2SpOMd4UFXeAhpxAcl4q2W10T0T4D6G7W4rQzExVWXeFAjVQ5sXZx0T7NLQdCHMWqgtJqg3gzo/BqgOpDABQ==" />
+    </item>
+    <item>
       <title>Version 1.0.4</title>
       <pubDate>Sun, 06 Dec 2026 14:08:32 +0000</pubDate>
       <sparkle:version>5</sparkle:version>
@@ -18,7 +30,7 @@ IMPORTANT: This file was signed by Sparkle EdDSA. Any modifications require re-s
 - Tightened Sparkle 2 appcast validation to pin initial enclosure URLs to this repository, block informational-only/WebView release-notes URLs, and verify existing `appcast.xml` Ed25519 signatures before merging releases
 - Redacted raw error descriptions in OSLog (`privacy: .private`), added a `get-task-allow` release script gate, and removed hardcoded local script paths</description>
       <sparkle:fullReleaseNotesLink>https://github.com/tixtixtixtix/weather-wallpaper/releases/tag/v1.0.4</sparkle:fullReleaseNotesLink>
-      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.0.4/WeatherWallpaper-1.0.4.zip" length="12361380" type="application/octet-stream" sparkle:edSignature="ZEKCvgjC4/4BneU/5sPfz4qaUC/GLvRiVeU1RlPq3nmr4QFLi5uRw8kRJMJUB3oMla/MlPUssjmJYxC3Rcx8BA==" />
+      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.0.4/WeatherWallpaper-1.0.4.zip" length="12361380" type="application/octet-stream" sparkle:edSignature="ZEKCvgjC4/4BneU/5sPfz4qaUC/GLvRiVeU1RlPq3nmr4QFLi5uRw8kRJMJUB3oMla/MlPUssjmJYxC3Rcx8BA=="></enclosure>
     </item>
     <item>
       <title>Version 1.0.3</title>
@@ -35,6 +47,6 @@ IMPORTANT: This file was signed by Sparkle EdDSA. Any modifications require re-s
   </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: OOUWbyz7grBEyaVianqF7fAdqhn1/C+h46Xyr7XULRKn0XuewJLL6wMYUlW+ltnl2wuKJKoy72gUtGvE3NnACA==
-length: 3077
+edSignature: 0EBqW9UE1jyLlaahKc6vNUB9ucvVxdOC3NqlNvF3LBvcLfmkl0O2Qtt3H9ZURNq/Iydu3liHC3RTOvMDQTPhCA==
+length: 4440
 -->

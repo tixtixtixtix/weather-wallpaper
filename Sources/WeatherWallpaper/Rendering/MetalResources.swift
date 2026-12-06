@@ -37,34 +37,36 @@ final class MetalResources {
     let cloudHistoryBudget = CloudHistoryBudget()
 
     /// Rare and specialized pipelines compile on demand so launch only compiles the core render path.
-    lazy var convectiveCloudPipeline: MTLRenderPipelineState = try! makeAtmospherePipeline("volumeCloudFragment", format: .rgba16Float, convection: true)
-    lazy var iceCloudPipeline: MTLRenderPipelineState = try! makeAtmospherePipeline("volumeCloudFragment", format: .rgba16Float, volume: false)
-    lazy var bankCloudPipeline: MTLRenderPipelineState = try! makeAtmospherePipeline("volumeCloudFragment", format: .rgba16Float, billow: 0)
-    lazy var cumulusCloudPipeline: MTLRenderPipelineState = try! makeAtmospherePipeline("volumeCloudFragment", format: .rgba16Float, billow: 2)
-    lazy var cumulusConvectivePipeline: MTLRenderPipelineState = try! makeAtmospherePipeline("volumeCloudFragment", format: .rgba16Float, convection: true, billow: 2)
+    lazy var convectiveCloudPipeline: MTLRenderPipelineState = (try? makeAtmospherePipeline("volumeCloudFragment", format: .rgba16Float, convection: true)) ?? volumeCloudPipeline
+    lazy var iceCloudPipeline: MTLRenderPipelineState = (try? makeAtmospherePipeline("volumeCloudFragment", format: .rgba16Float, volume: false)) ?? volumeCloudPipeline
+    lazy var bankCloudPipeline: MTLRenderPipelineState = (try? makeAtmospherePipeline("volumeCloudFragment", format: .rgba16Float, billow: 0)) ?? volumeCloudPipeline
+    lazy var cumulusCloudPipeline: MTLRenderPipelineState = (try? makeAtmospherePipeline("volumeCloudFragment", format: .rgba16Float, billow: 2)) ?? volumeCloudPipeline
+    lazy var cumulusConvectivePipeline: MTLRenderPipelineState = (try? makeAtmospherePipeline("volumeCloudFragment", format: .rgba16Float, convection: true, billow: 2)) ?? volumeCloudPipeline
 
-    lazy var meteorPipeline: MTLRenderPipelineState = {
+    lazy var meteorPipeline: MTLRenderPipelineState? = {
         let meteor = MTLRenderPipelineDescriptor()
         meteor.label = "Bounded shooting star"
         meteor.vertexFunction = library.makeFunction(name: "meteorVertex")
         meteor.fragmentFunction = library.makeFunction(name: "meteorFragment")
-        let meteorColor = meteor.colorAttachments[0]!
+        guard let meteorColor = meteor.colorAttachments[0] else { return nil }
         meteorColor.pixelFormat = .bgra8Unorm_srgb
         meteorColor.isBlendingEnabled = true
         meteorColor.sourceRGBBlendFactor = .one
         meteorColor.destinationRGBBlendFactor = .one
         meteorColor.sourceAlphaBlendFactor = .zero
         meteorColor.destinationAlphaBlendFactor = .one
-        return try! device.makeRenderPipelineState(descriptor: meteor)
+        return try? device.makeRenderPipelineState(descriptor: meteor)
     }()
 
-    lazy var lightningPipeline: MTLRenderPipelineState = try! makeLightningPipeline(format: .bgra8Unorm_srgb, fragment: "lightningFragment")
-    lazy var lightningEmissionPipeline: MTLRenderPipelineState = try! makeLightningPipeline(format: .rgba16Float, fragment: "lightningEmissionFragment")
+    lazy var lightningPipeline: MTLRenderPipelineState? = try? makeLightningPipeline(format: .bgra8Unorm_srgb, fragment: "lightningFragment")
+    lazy var lightningEmissionPipeline: MTLRenderPipelineState? = try? makeLightningPipeline(format: .rgba16Float, fragment: "lightningEmissionFragment")
 
     /// Prototype-only compute pipeline; never compiled in standard shipping launches.
-    lazy var cloudLightDepthPipeline: MTLComputePipelineState = {
-        let lightKernel = try! library.makeFunction(name: "makeCloudLightDepth", constantValues: MTLFunctionConstantValues())
-        return try! device.makeComputePipelineState(function: lightKernel)
+    lazy var cloudLightDepthPipeline: MTLComputePipelineState? = {
+        guard let lightKernel = try? library.makeFunction(name: "makeCloudLightDepth", constantValues: MTLFunctionConstantValues()) else {
+            return nil
+        }
+        return try? device.makeComputePipelineState(function: lightKernel)
     }()
 
     /// Legacy sky resources load on demand so shipping hybrid mode avoids ~12.6 MiB of unused VRAM and startup shader compiles.
@@ -81,7 +83,7 @@ final class MetalResources {
         sky.vertexFunction = library.makeFunction(name: "skyVertex")
         sky.fragmentFunction = library.makeFunction(name: "skyFragment")
         sky.colorAttachments[0].pixelFormat = .bgra8Unorm_srgb
-        return try! device.makeRenderPipelineState(descriptor: sky)
+        return (try? device.makeRenderPipelineState(descriptor: sky)) ?? atmospherePipeline
     }()
 
     lazy var emissionPipeline: MTLRenderPipelineState = {
@@ -90,22 +92,22 @@ final class MetalResources {
         emission.vertexFunction = library.makeFunction(name: "skyVertex")
         emission.fragmentFunction = library.makeFunction(name: "emissionFragment")
         emission.colorAttachments[0].pixelFormat = .rgba16Float
-        return try! device.makeRenderPipelineState(descriptor: emission)
+        return (try? device.makeRenderPipelineState(descriptor: emission)) ?? atmosphereEmissionPipeline
     }()
 
-    lazy var cloudPipeline: MTLRenderPipelineState = {
+    lazy var cloudPipeline: MTLRenderPipelineState? = {
         let clouds = MTLRenderPipelineDescriptor()
         clouds.label = "Instanced cloud formations"
         clouds.vertexFunction = library.makeFunction(name: "cloudVertex")
         clouds.fragmentFunction = library.makeFunction(name: "cloudFragment")
-        let cloudAttachment = clouds.colorAttachments[0]!
+        guard let cloudAttachment = clouds.colorAttachments[0] else { return nil }
         cloudAttachment.pixelFormat = .bgra8Unorm_srgb
         cloudAttachment.isBlendingEnabled = true
         cloudAttachment.sourceRGBBlendFactor = .one
         cloudAttachment.destinationRGBBlendFactor = .oneMinusSourceAlpha
         cloudAttachment.sourceAlphaBlendFactor = .one
         cloudAttachment.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-        return try! device.makeRenderPipelineState(descriptor: clouds)
+        return try? device.makeRenderPipelineState(descriptor: clouds)
     }()
     // Only the opt-in prototype compiles these pipelines. Never compile per frame.
     lazy var cloudHistoryPipelines: Result<CloudHistoryPipelines,Error> = Result {
@@ -150,7 +152,7 @@ final class MetalResources {
         descriptor.label = "Fractal lightning · \(fragment)"
         descriptor.vertexFunction = library.makeFunction(name: "lightningVertex")
         descriptor.fragmentFunction = library.makeFunction(name: fragment)
-        let color = descriptor.colorAttachments[0]!
+        guard let color = descriptor.colorAttachments[0] else { throw RenderingError.allocationFailed }
         color.pixelFormat = format
         color.isBlendingEnabled = true
         color.sourceRGBBlendFactor = .one
@@ -206,7 +208,8 @@ final class MetalResources {
         moonAlbedo = try texture("MoonAlbedo", extension: "jpg", srgb: true)
         let black = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false)
         black.storageMode = device.hasUnifiedMemory ? .shared : .managed
-        blackTexture = device.makeTexture(descriptor: black)!
+        guard let blackTex = device.makeTexture(descriptor: black) else { throw RenderingError.allocationFailed }
+        blackTexture = blackTex
         var zero: UInt32 = 0
         blackTexture.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &zero, bytesPerRow: 4)
 
@@ -278,7 +281,7 @@ final class MetalResources {
         particles.label = "Instanced precipitation"
         particles.vertexFunction = library.makeFunction(name: "particleVertex")
         particles.fragmentFunction = library.makeFunction(name: "particleFragment")
-        let attachment = particles.colorAttachments[0]!
+        guard let attachment = particles.colorAttachments[0] else { throw RenderingError.allocationFailed }
         attachment.pixelFormat = .bgra8Unorm_srgb
         attachment.isBlendingEnabled = true
         attachment.sourceRGBBlendFactor = .sourceAlpha

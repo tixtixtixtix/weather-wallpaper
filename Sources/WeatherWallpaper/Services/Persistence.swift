@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import WeatherCore
 
@@ -142,6 +143,7 @@ struct Preferences: Codable {
 
 enum Persistence {
     private static let preferencesKey = "WeatherWallpaper.preferences.v1"
+    static let maxCachedSnapshotBytes = 256 * 1024
 
     static func loadPreferences() -> Preferences {
         guard let data = UserDefaults.standard.data(forKey: preferencesKey),
@@ -161,15 +163,94 @@ enum Persistence {
     }
 
     static func loadSnapshot(for city: City?) -> WeatherSnapshot? {
-        guard let city, let url = cacheURL, let data = try? Data(contentsOf: url),
+        guard let url = cacheURL else { return nil }
+        return loadSnapshot(for: city, from: url)
+    }
+
+    static func loadSnapshot(for city: City?, from url: URL) -> WeatherSnapshot? {
+        guard let city else { return nil }
+        let fd = open(url.path, O_RDONLY | O_NOFOLLOW)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+
+        var st = stat()
+        guard fstat(fd, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG,
+              st.st_size > 0,
+              st.st_size <= Int64(maxCachedSnapshotBytes) else {
+            return nil
+        }
+
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+        guard let data = try? handle.read(upToCount: maxCachedSnapshotBytes + 1),
+              data.count <= maxCachedSnapshotBytes,
               let snapshot = try? JSONDecoder().decode(WeatherSnapshot.self, from: data),
-              snapshot.cityID == city.id else { return nil }
+              snapshot.cityID == city.id else {
+            return nil
+        }
         return snapshot
     }
 
     static func save(_ snapshot: WeatherSnapshot) throws {
         guard let url = cacheURL else { return }
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(snapshot).write(to: url, options: .atomic)
+        try save(snapshot, to: url)
+    }
+
+    static func save(_ snapshot: WeatherSnapshot, to url: URL) throws {
+        let dirURL = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(
+            at: dirURL,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+
+        var dirStat = stat()
+        guard lstat(dirURL.path, &dirStat) == 0,
+              (dirStat.st_mode & S_IFMT) == S_IFDIR else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        _ = chmod(dirURL.path, 0o700)
+
+        let data = try JSONEncoder().encode(snapshot)
+        guard data.count <= maxCachedSnapshotBytes else {
+            throw CocoaError(.fileWriteOutOfSpace)
+        }
+
+        let tempURL = dirURL.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        let fd = open(tempURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EACCES)
+        }
+
+        var succeeded = false
+        defer {
+            close(fd)
+            if !succeeded {
+                _ = unlink(tempURL.path)
+            }
+        }
+
+        try data.withUnsafeBytes { rawBuffer in
+            guard let base = rawBuffer.baseAddress else { return }
+            var written = 0
+            while written < rawBuffer.count {
+                let n = write(fd, base.advanced(by: written), rawBuffer.count - written)
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+                if n == 0 {
+                    throw POSIXError(.EIO)
+                }
+                written += n
+            }
+        }
+        _ = fchmod(fd, 0o600)
+        _ = fsync(fd)
+
+        guard rename(tempURL.path, url.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        succeeded = true
     }
 }

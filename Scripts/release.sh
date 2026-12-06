@@ -21,16 +21,16 @@ if [[ $# -ge 1 ]]; then
   APP_PATH="$1"
 else
   echo "Building Universal Release Weather Wallpaper.app..."
-  xcodebuild -project "$ROOT_DIR/WeatherWallpaper.xcodeproj" \
+  /usr/bin/xcodebuild -project "$ROOT_DIR/WeatherWallpaper.xcodeproj" \
     -scheme WeatherWallpaper \
     -configuration Release \
     -destination 'generic/platform=macOS' \
     build
-  BUILD_DIR="$(xcodebuild -project "$ROOT_DIR/WeatherWallpaper.xcodeproj" \
+  BUILD_DIR="$(/usr/bin/xcodebuild -project "$ROOT_DIR/WeatherWallpaper.xcodeproj" \
     -scheme WeatherWallpaper \
     -configuration Release \
     -destination 'generic/platform=macOS' \
-    -showBuildSettings | awk -F ' = ' '/TARGET_BUILD_DIR = / { print $2; exit }')"
+    -showBuildSettings | /usr/bin/awk -F ' = ' '/TARGET_BUILD_DIR = / { print $2; exit }')"
   APP_PATH="$BUILD_DIR/Weather Wallpaper.app"
 fi
 
@@ -51,16 +51,31 @@ if [[ "$BUNDLE_ID" != "com.weatherwallpaper.mac" ]]; then
   exit 1
 fi
 
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+  echo "error: Invalid CFBundleShortVersionString '$VERSION' (expected strict SemVer)" >&2
+  exit 1
+fi
+
+if [[ ! "$BUILD_NUMBER" =~ ^[0-9]+$ ]]; then
+  echo "error: Invalid CFBundleVersion '$BUILD_NUMBER' (expected digits only)" >&2
+  exit 1
+fi
+
+if [[ ! "$MIN_OS" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+  echo "error: Invalid LSMinimumSystemVersion '$MIN_OS'" >&2
+  exit 1
+fi
+
 if [[ -z "$PUBLIC_ED_KEY" ]]; then
   echo "error: SUPublicEDKey is missing from $INFO_PLIST" >&2
   exit 1
 fi
 
-codesign --verify --deep --strict "$APP_PATH"
+/usr/bin/codesign --verify --deep --strict "$APP_PATH"
 
-ENTITLEMENTS_XML="$(codesign -d --entitlements - --xml "$APP_PATH" 2>/dev/null || true)"
+ENTITLEMENTS_XML="$(/usr/bin/codesign -d --entitlements - --xml "$APP_PATH" 2>/dev/null || true)"
 if [[ -n "$ENTITLEMENTS_XML" ]]; then
-  GET_TASK_ALLOW="$(printf '%s' "$ENTITLEMENTS_XML" | plutil -extract 'com\.apple\.security\.get-task-allow' raw - 2>/dev/null || true)"
+  GET_TASK_ALLOW="$(printf '%s' "$ENTITLEMENTS_XML" | /usr/bin/plutil -extract 'com\.apple\.security\.get-task-allow' raw - 2>/dev/null || true)"
   if [[ "$GET_TASK_ALLOW" == "true" ]]; then
     echo "error: Refusing to package/sign a bundle with com.apple.security.get-task-allow=true" >&2
     exit 1
@@ -74,9 +89,9 @@ APPCAST_PATH="$DIST_DIR/appcast.xml"
 CHECKSUMS_PATH="$DIST_DIR/SHA256SUMS.txt"
 
 rm -f "$ARCHIVE_PATH" "$APPCAST_PATH" "$CHECKSUMS_PATH"
-ditto -c -k --keepParent --norsrc "$APP_PATH" "$ARCHIVE_PATH"
+/usr/bin/ditto -c -k --keepParent --norsrc "$APP_PATH" "$ARCHIVE_PATH"
 
-(cd "$DIST_DIR" && shasum -a 256 "$ARCHIVE_NAME" > SHA256SUMS.txt)
+(cd "$DIST_DIR" && /usr/bin/shasum -a 256 "$ARCHIVE_NAME" > SHA256SUMS.txt)
 
 EXTRA_ARGS=()
 CHANNEL="${SPARKLE_CHANNEL:-}"
@@ -84,6 +99,10 @@ if [[ -z "$CHANNEL" && "$VERSION" == *-* ]]; then
   CHANNEL="beta"
 fi
 if [[ -n "$CHANNEL" ]]; then
+  if [[ ! "$CHANNEL" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "error: Invalid SPARKLE_CHANNEL '$CHANNEL'" >&2
+    exit 1
+  fi
   EXTRA_ARGS+=(--channel "$CHANNEL")
 fi
 if [[ -n "${SPARKLE_NOTES_FILE:-}" ]]; then
@@ -93,7 +112,7 @@ if [[ -f "$REPO_APPCAST" ]]; then
   EXTRA_ARGS+=(--merge "$REPO_APPCAST")
 fi
 
-swift "$ROOT_DIR/Scripts/sign-release.swift" appcast "$ARCHIVE_PATH" \
+/usr/bin/swift "$ROOT_DIR/Scripts/sign-release.swift" appcast "$ARCHIVE_PATH" \
   --short-version "$VERSION" \
   --build "$BUILD_NUMBER" \
   --min-os "$MIN_OS" \
@@ -102,7 +121,7 @@ swift "$ROOT_DIR/Scripts/sign-release.swift" appcast "$ARCHIVE_PATH" \
   --verify-public-key "$PUBLIC_ED_KEY" \
   --output "$APPCAST_PATH"
 
-swift "$ROOT_DIR/Scripts/sign-release.swift" verify-appcast "$APPCAST_PATH" \
+/usr/bin/swift "$ROOT_DIR/Scripts/sign-release.swift" verify-appcast "$APPCAST_PATH" \
   --public-key "$PUBLIC_ED_KEY"
 
 cp "$APPCAST_PATH" "$REPO_APPCAST"

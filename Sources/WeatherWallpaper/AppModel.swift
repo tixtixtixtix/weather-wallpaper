@@ -142,7 +142,9 @@ final class AppModel {
     @ObservationIgnored private var heartbeat: Task<Void, Never>?
     @ObservationIgnored private var weatherTask: Task<Void, Never>?
     @ObservationIgnored private var debouncedSaveTask: Task<Void, Never>?
-    @ObservationIgnored private var observations: [(NotificationCenter, NSObjectProtocol)] = []
+    @ObservationIgnored private var cacheWriteTask: Task<Void, Never>?
+    @ObservationIgnored private let observerRegistry = NotificationObserverRegistry()
+    @ObservationIgnored private var dimFlashingLightsObserver: LocalCFNotificationObserver?
     @ObservationIgnored private var nextRefresh = Date.distantPast
     @ObservationIgnored private var failures = 0
     @ObservationIgnored private var systemSleeping = false
@@ -224,13 +226,14 @@ final class AppModel {
         flushPendingSave()
         heartbeat?.cancel()
         weatherTask?.cancel()
+        cacheWriteTask?.cancel()
+        cacheWriteTask = nil
         updater.stop()
         powerMonitor.stop()
         desktop.stop()
-        for (center, token) in observations { center.removeObserver(token) }
-        observations = []
-        CFNotificationCenterRemoveObserver(CFNotificationCenterGetLocalCenter(), Unmanaged.passUnretained(self).toOpaque(),
-                                           CFNotificationName(kMADimFlashingLightsChangedNotification), nil)
+        observerRegistry.removeAll()
+        dimFlashingLightsObserver?.invalidate()
+        dimFlashingLightsObserver = nil
     }
 
     func selectCity(_ city: City) {
@@ -494,10 +497,13 @@ final class AppModel {
 
     private func persistSnapshotInBackground(_ value: WeatherSnapshot) {
         let logger = logger
-        Task.detached(priority: .utility) { [weak self] in
+        cacheWriteTask?.cancel()
+        cacheWriteTask = Task.detached(priority: .utility) { [weak self] in
+            guard !Task.isCancelled else { return }
             do {
                 try Persistence.save(value)
             } catch {
+                guard !Task.isCancelled else { return }
                 let nsError = error as NSError
                 logger.error("Weather cache write failed (\(nsError.domain, privacy: .public) code \(nsError.code)): \(error.localizedDescription, privacy: .private)")
                 await MainActor.run { [weak self] in
@@ -743,16 +749,16 @@ final class AppModel {
             let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in if let self { action(self) } }
             }
-            observations.append((center, token))
+            observerRegistry.add(center: center, token: token)
         }
         let system = NotificationCenter.default
         let workspace = NSWorkspace.shared.notificationCenter
-        CFNotificationCenterAddObserver(CFNotificationCenterGetLocalCenter(), Unmanaged.passUnretained(self).toOpaque(),
-            { _, observer, _, _, _ in
-                guard let observer else { return }
-                let model = Unmanaged<AppModel>.fromOpaque(observer).takeUnretainedValue()
-                Task { @MainActor [weak model] in model?.updatePolicy() }
-            }, kMADimFlashingLightsChangedNotification, nil, .deliverImmediately)
+        dimFlashingLightsObserver?.invalidate()
+        dimFlashingLightsObserver = LocalCFNotificationObserver(
+            name: CFNotificationName(kMADimFlashingLightsChangedNotification)
+        ) { [weak self] in
+            self?.updatePolicy()
+        }
         observe(system, .NSProcessInfoPowerStateDidChange) { $0.updatePolicy() }
         observe(system, ProcessInfo.thermalStateDidChangeNotification) { $0.updatePolicy() }
         observe(system, NSApplication.didChangeScreenParametersNotification) {
@@ -790,5 +796,65 @@ final class AppModel {
             updateAppIcon(solarOverride: solar)
             startHeartbeat()
         }
+    }
+}
+
+private final class NotificationObserverRegistry {
+    private var entries: [(NotificationCenter, NSObjectProtocol)] = []
+
+    func add(center: NotificationCenter, token: NSObjectProtocol) {
+        entries.append((center, token))
+    }
+
+    func removeAll() {
+        for (center, token) in entries {
+            center.removeObserver(token)
+        }
+        entries.removeAll()
+    }
+
+    deinit {
+        removeAll()
+    }
+}
+
+/// Owns a local `CFNotificationCenter` registration and unregisters unconditionally in `deinit`,
+/// preventing dangling raw-pointer callbacks if the owning model is deallocated without `stop()`.
+private final class LocalCFNotificationObserver {
+    private let name: CFNotificationName
+    private let onNotify: @MainActor @Sendable () -> Void
+    private var active = true
+
+    init(name: CFNotificationName, onNotify: @escaping @MainActor @Sendable () -> Void) {
+        self.name = name
+        self.onNotify = onNotify
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetLocalCenter(),
+            Unmanaged.passUnretained(self).toOpaque(),
+            { _, observer, _, _, _ in
+                guard let observer else { return }
+                let box = Unmanaged<LocalCFNotificationObserver>.fromOpaque(observer).takeUnretainedValue()
+                let callback = box.onNotify
+                Task { @MainActor in callback() }
+            },
+            name.rawValue,
+            nil,
+            .deliverImmediately
+        )
+    }
+
+    func invalidate() {
+        guard active else { return }
+        active = false
+        CFNotificationCenterRemoveObserver(
+            CFNotificationCenterGetLocalCenter(),
+            Unmanaged.passUnretained(self).toOpaque(),
+            name,
+            nil
+        )
+    }
+
+    deinit {
+        invalidate()
     }
 }

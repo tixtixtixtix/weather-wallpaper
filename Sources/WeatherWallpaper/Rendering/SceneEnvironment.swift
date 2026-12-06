@@ -10,8 +10,24 @@ struct RenderPolicy: Equatable {
     var permitsLightning = true
     var bloom = true
     var bloomDownsample = 4
+    private static var defaultVolumetricClouds: Bool {
+        #if DEBUG || SWIFT_PACKAGE
+        ProcessInfo.processInfo.environment["WEATHER_WALLPAPER_LEGACY_SKY"] != "1"
+        #else
+        true
+        #endif
+    }
+
+    private static var defaultPanoramicClouds: Bool {
+        #if DEBUG || SWIFT_PACKAGE
+        ProcessInfo.processInfo.environment["WEATHER_WALLPAPER_PANORAMA_REVIEW"] == "1"
+        #else
+        false
+        #endif
+    }
+
     // Retain the previous renderer for controlled A/B comparisons, not as a battery downgrade.
-    var volumetricClouds = ProcessInfo.processInfo.environment["WEATHER_WALLPAPER_LEGACY_SKY"] != "1"
+    var volumetricClouds = RenderPolicy.defaultVolumetricClouds
     var cloudDownsample = 2
     var cloudSteps = 48
     var meteorSpeed: Float = 1
@@ -20,7 +36,7 @@ struct RenderPolicy: Equatable {
     var showsWidgetGuide = false
     var notchHaze = NotchHazeConfiguration()
     // The full azimuth panorama still distorts cloud silhouettes; keep it a review prototype.
-    var panoramicClouds = ProcessInfo.processInfo.environment["WEATHER_WALLPAPER_PANORAMA_REVIEW"] == "1"
+    var panoramicClouds = RenderPolicy.defaultPanoramicClouds
 }
 
 /// Shared by all displays. Weather and solar calculations are updated outside the frame loop.

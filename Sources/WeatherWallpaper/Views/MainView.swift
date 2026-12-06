@@ -472,7 +472,7 @@ struct LiquidGlassGlyphOutline {
             CTRunGetPositions(run, CFRangeMake(0, 0), &positions)
 
             let runAttributes = CTRunGetAttributes(run) as NSDictionary
-            let runFont = (runAttributes[kCTFontAttributeName as String] as! CTFont?) ?? (font as CTFont)
+            let runFont: CTFont = (runAttributes[kCTFontAttributeName as String] as? NSFont).map { $0 as CTFont } ?? (font as CTFont)
 
             for index in 0..<count {
                 if let glyphPath = CTFontCreatePathForGlyph(runFont, glyphs[index], nil) {
