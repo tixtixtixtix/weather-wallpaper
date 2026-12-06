@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build, package, hash, sign, and verify a Universal macOS release of Weather Wallpaper.
+# Build, package, EdDSA-sign, and update the multi-channel signed Sparkle 2 appcast for a Universal macOS release.
 #
 # Usage:
 #   Scripts/release.sh                      # Builds Release via xcodebuild, then packages & signs into dist/
@@ -7,11 +7,14 @@
 #
 # Environment:
 #   WEATHER_WALLPAPER_SIGNING_KEY  Optional path to Ed25519 private key (default: ~/.config/weather-wallpaper/release-ed25519.key)
+#   SPARKLE_CHANNEL                Optional Sparkle channel (e.g. "beta" for prereleases; auto-set if version contains "-")
+#   SPARKLE_NOTES_FILE             Optional Markdown release notes file embedded inline in the signed appcast
 
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
+REPO_APPCAST="$ROOT_DIR/appcast.xml"
 KEY_PATH="${WEATHER_WALLPAPER_SIGNING_KEY:-$HOME/.config/weather-wallpaper/release-ed25519.key}"
 
 if [[ $# -ge 1 ]]; then
@@ -36,10 +39,20 @@ if [[ ! -d "$APP_PATH" ]]; then
   exit 1
 fi
 
-VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Contents/Info.plist")"
-BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Contents/Info.plist")"
+INFO_PLIST="$APP_PATH/Contents/Info.plist"
+VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INFO_PLIST")"
+BUILD_NUMBER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$INFO_PLIST")"
+BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$INFO_PLIST")"
+MIN_OS="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$INFO_PLIST")"
+PUBLIC_ED_KEY="$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$INFO_PLIST")"
+
 if [[ "$BUNDLE_ID" != "com.weatherwallpaper.mac" ]]; then
   echo "error: Unexpected CFBundleIdentifier '$BUNDLE_ID'" >&2
+  exit 1
+fi
+
+if [[ -z "$PUBLIC_ED_KEY" ]]; then
+  echo "error: SUPublicEDKey is missing from $INFO_PLIST" >&2
   exit 1
 fi
 
@@ -48,29 +61,48 @@ codesign --verify --deep --strict "$APP_PATH"
 mkdir -p "$DIST_DIR"
 ARCHIVE_NAME="WeatherWallpaper-${VERSION}.zip"
 ARCHIVE_PATH="$DIST_DIR/$ARCHIVE_NAME"
-SIG_PATH="$DIST_DIR/${ARCHIVE_NAME}.sig"
+APPCAST_PATH="$DIST_DIR/appcast.xml"
 CHECKSUMS_PATH="$DIST_DIR/SHA256SUMS.txt"
 
-rm -f "$ARCHIVE_PATH" "$SIG_PATH" "$CHECKSUMS_PATH"
+rm -f "$ARCHIVE_PATH" "$APPCAST_PATH" "$CHECKSUMS_PATH"
 ditto -c -k --keepParent --norsrc "$APP_PATH" "$ARCHIVE_PATH"
 
 (cd "$DIST_DIR" && shasum -a 256 "$ARCHIVE_NAME" > SHA256SUMS.txt)
 
-swift "$ROOT_DIR/Scripts/sign-release.swift" sign "$ARCHIVE_PATH" \
-  --key-path "$KEY_PATH" \
-  --output "$SIG_PATH"
-
-EMBEDDED_PUBKEY="$(sed -nE 's/.*embeddedEd25519PublicKeyBase64: String\? = "([^"]+)".*/\1/p' \
-  "$ROOT_DIR/Sources/WeatherWallpaper/Services/Updater/UpdatePolicy.swift" | head -n 1)"
-
-if [[ -z "$EMBEDDED_PUBKEY" ]]; then
-  echo "error: UpdatePolicy.embeddedEd25519PublicKeyBase64 is not set!" >&2
-  exit 1
+EXTRA_ARGS=()
+CHANNEL="${SPARKLE_CHANNEL:-}"
+if [[ -z "$CHANNEL" && "$VERSION" == *-* ]]; then
+  CHANNEL="beta"
+fi
+if [[ -n "$CHANNEL" ]]; then
+  EXTRA_ARGS+=(--channel "$CHANNEL")
+fi
+if [[ -n "${SPARKLE_NOTES_FILE:-}" ]]; then
+  EXTRA_ARGS+=(--notes-file "$SPARKLE_NOTES_FILE")
+fi
+if [[ -f "$REPO_APPCAST" ]]; then
+  EXTRA_ARGS+=(--merge "$REPO_APPCAST")
 fi
 
-swift "$ROOT_DIR/Scripts/sign-release.swift" verify "$ARCHIVE_PATH" "$SIG_PATH" --public-key "$EMBEDDED_PUBKEY"
+swift "$ROOT_DIR/Scripts/sign-release.swift" appcast "$ARCHIVE_PATH" \
+  --short-version "$VERSION" \
+  --build "$BUILD_NUMBER" \
+  --min-os "$MIN_OS" \
+  "${EXTRA_ARGS[@]}" \
+  --key-path "$KEY_PATH" \
+  --verify-public-key "$PUBLIC_ED_KEY" \
+  --output "$APPCAST_PATH"
+
+swift "$ROOT_DIR/Scripts/sign-release.swift" verify-appcast "$APPCAST_PATH" \
+  --public-key "$PUBLIC_ED_KEY"
+
+cp "$APPCAST_PATH" "$REPO_APPCAST"
 
 echo ""
-echo "Release artifacts ready in $DIST_DIR:"
-ls -lh "$ARCHIVE_PATH" "$SIG_PATH" "$CHECKSUMS_PATH"
+echo "Sparkle release artifacts ready:"
+ls -lh "$ARCHIVE_PATH" "$APPCAST_PATH" "$CHECKSUMS_PATH" "$REPO_APPCAST"
 cat "$CHECKSUMS_PATH"
+echo ""
+echo "Next steps:"
+echo "  1. Upload $ARCHIVE_PATH to GitHub Release v${VERSION} (mark as Pre-release if on the beta channel)."
+echo "  2. Commit and push the updated appcast.xml to main."

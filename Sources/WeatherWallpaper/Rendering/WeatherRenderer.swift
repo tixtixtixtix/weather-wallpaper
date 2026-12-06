@@ -168,7 +168,6 @@ final class WeatherRenderer: NSObject, MTKViewDelegate {
     private var lastRenderedUptime: TimeInterval = 0
     private var forceNextDraw = true
     private var hasDrawnOnce = false
-    private var coveredByOpaqueWindow = false
     private var liveResizeRedrawScheduled = false
 
     init(view: MTKView, environment: SceneEnvironment, moonlitHaze: Bool = false) throws {
@@ -194,12 +193,6 @@ final class WeatherRenderer: NSObject, MTKViewDelegate {
             layer.presentsWithTransaction = false
         }
         observation = environment.observe { [weak self] in self?.refreshPolicy() }
-        refreshPolicy()
-    }
-
-    func setCoveredByOpaqueWindow(_ covered: Bool) {
-        guard coveredByOpaqueWindow != covered else { return }
-        coveredByOpaqueWindow = covered
         refreshPolicy()
     }
 
@@ -243,8 +236,7 @@ final class WeatherRenderer: NSObject, MTKViewDelegate {
     }
 
     private func isSurfaceVisible(_ view: MTKView) -> Bool {
-        !coveredByOpaqueWindow
-            && view.window?.occlusionState.contains(.visible) == true
+        view.window?.occlusionState.contains(.visible) == true
             && !view.isHiddenOrHasHiddenAncestor
     }
 

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle EdDSA. Any modifications require re-signing with Scripts/sign-release.swift or Sparkle's sign_update/generate_appcast.
+-->
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>Weather Wallpaper Updates</title>
+    <link>https://github.com/tixtixtixtix/weather-wallpaper/releases</link>
+    <description>Signed software updates for Weather Wallpaper.</description>
+    <language>en</language>
+    <item>
+      <title>Version 1.0.3</title>
+      <pubDate>Sun, 06 Dec 2026 13:40:16 +0000</pubDate>
+      <sparkle:version>4</sparkle:version>
+      <sparkle:shortVersionString>1.0.3</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description sparkle:format="markdown">- Migrated in-app updates to Sparkle 2 with EdDSA-signed appcast and pre-extraction archive verification
+- Added gentle update reminders for menu-bar mode and **Check for Updates…** to the menu-bar right-click menu
+- Simplified desktop occlusion handling and migrated time formatting to Foundation `Date.VerbatimFormatStyle`</description>
+      <sparkle:fullReleaseNotesLink>https://github.com/tixtixtixtix/weather-wallpaper/releases/tag/v1.0.3</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.0.3/WeatherWallpaper-1.0.3.zip" length="12341853" type="application/octet-stream" sparkle:edSignature="idpFLkyW8Ug59Q4HxLb7hMlXDCd/llEYV0cC6fSxn/pqnaDLHJ17CLJJeN1OSNKWAefecAwggzKHmTPoirA9Cw==" />
+    </item>
+  </channel>
+</rss>
+<!-- sparkle-signatures:
+edSignature: BGefowb0dF0LpsiKVj9JgQ+OdpUEzTXzSEvnmGiEOvJz8A/JCCcDXlVe9Y0K9mz+dgGSRFBzwKbvPM3qxoaiDg==
+length: 1734
+-->

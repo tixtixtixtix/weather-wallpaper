@@ -11,6 +11,7 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
     private let model: AppModel
     private let openSettingsHandler: @MainActor () -> Void
     private let openMainWindowHandler: @MainActor () -> Void
+    private let checkForUpdatesHandler: @MainActor () -> Void
     private let quitHandler: @MainActor () -> Void
 
     private var statusItem: NSStatusItem?
@@ -58,11 +59,13 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
         model: AppModel,
         openSettings: @escaping @MainActor () -> Void,
         openMainWindow: @escaping @MainActor () -> Void,
+        checkForUpdates: (@MainActor () -> Void)? = nil,
         quit: @escaping @MainActor () -> Void = { NSApp.terminate(nil) }
     ) {
         self.model = model
         self.openSettingsHandler = openSettings
         self.openMainWindowHandler = openMainWindow
+        self.checkForUpdatesHandler = checkForUpdates ?? { [weak model] in model?.checkForUpdates() }
         self.quitHandler = quit
         self.interaction = HoverPopoverInteraction(
             isEnabled: model.openOnHover,
@@ -258,7 +261,7 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
 
     // MARK: - Right-Click Context Menu
 
-    /// Builds the dedicated right-click menu with Open Settings, Remove/Resume Wallpaper, and Quit App.
+    /// Builds the dedicated right-click menu with Open Settings, Remove/Resume Wallpaper, Check for Updates, and Quit App.
     func makeContextMenu(
         wallpaperActive: Bool? = nil,
         canResumeWallpaper: Bool? = nil
@@ -275,7 +278,6 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
             keyEquivalent: ""
         )
         settingsItem.target = self
-        settingsItem.image = NSImage(systemSymbolName: "gear", accessibilityDescription: nil)
         menu.addItem(settingsItem)
 
         let wallpaperItem: NSMenuItem
@@ -285,7 +287,6 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
                 action: #selector(handleWallpaperToggle),
                 keyEquivalent: ""
             )
-            wallpaperItem.image = NSImage(systemSymbolName: "xmark.circle", accessibilityDescription: nil)
             wallpaperItem.isEnabled = true
         } else {
             wallpaperItem = NSMenuItem(
@@ -293,11 +294,20 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
                 action: #selector(handleWallpaperToggle),
                 keyEquivalent: ""
             )
-            wallpaperItem.image = NSImage(systemSymbolName: "play.circle", accessibilityDescription: nil)
             wallpaperItem.isEnabled = canResume
         }
         wallpaperItem.target = self
         menu.addItem(wallpaperItem)
+
+        let updatesTitle = model.pendingBackgroundUpdateVersion.map { "Install Update (v\($0))…" } ?? "Check for Updates…"
+        let updatesItem = NSMenuItem(
+            title: updatesTitle,
+            action: #selector(handleCheckForUpdates),
+            keyEquivalent: ""
+        )
+        updatesItem.isEnabled = !(model.updater.isUpdaterActive && !model.updater.canCheckForUpdates)
+        updatesItem.target = self
+        menu.addItem(updatesItem)
 
         menu.addItem(.separator())
 
@@ -307,7 +317,6 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
             keyEquivalent: ""
         )
         quitItem.target = self
-        quitItem.image = NSImage(systemSymbolName: "power", accessibilityDescription: nil)
         menu.addItem(quitItem)
 
         return menu
@@ -323,6 +332,7 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
                 self?.closeContextMenu(animated: true)
                 self?.handleWallpaperToggle()
             },
+            onCheckForUpdates: { [weak self] in self?.handleCheckForUpdates() },
             onQuitApp: { [weak self] in self?.handleQuitApp() }
         )
         let hosting = NSHostingView(rootView: rootView)
@@ -430,6 +440,12 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
         } else {
             model.resumeWallpaper()
         }
+    }
+
+    @objc private func handleCheckForUpdates() {
+        closePanel(animated: false)
+        closeContextMenu(animated: false)
+        checkForUpdatesHandler()
     }
 
     @objc private func handleQuitApp() {
@@ -569,7 +585,7 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
         contextMenuHostingView.layoutSubtreeIfNeeded()
         let fittingSize = contextMenuHostingView.fittingSize
         let menuSize = NSSize(
-            width: max(186, ceil(fittingSize.width)),
+            width: max(164, ceil(fittingSize.width)),
             height: max(84, ceil(fittingSize.height))
         )
         currentContextMenuSize = menuSize
@@ -899,26 +915,39 @@ struct WeatherContextMenuView: View {
     let model: AppModel
     var onOpenSettings: () -> Void
     var onToggleWallpaper: () -> Void
+    var onCheckForUpdates: () -> Void = {}
     var onQuitApp: () -> Void
 
     private var canResumeWallpaper: Bool {
         model.preferences.wallpaperSource != .live || model.canApplyLive
     }
 
+    private var updatesTitle: String {
+        model.pendingBackgroundUpdateVersion.map { "Install Update (v\($0))…" } ?? "Check for Updates…"
+    }
+
+    private var canCheckForUpdates: Bool {
+        !(model.updater.isUpdaterActive && !model.updater.canCheckForUpdates)
+    }
+
     var body: some View {
         VStack(spacing: 2) {
             WeatherContextMenuRow(
                 title: "Open Settings",
-                systemImage: "gear",
                 isEnabled: true,
                 action: onOpenSettings
             )
 
             WeatherContextMenuRow(
                 title: model.wallpaperActive ? "Remove Wallpaper" : "Resume Wallpaper",
-                systemImage: model.wallpaperActive ? "xmark.circle" : "play.circle",
                 isEnabled: model.wallpaperActive || canResumeWallpaper,
                 action: onToggleWallpaper
+            )
+
+            WeatherContextMenuRow(
+                title: updatesTitle,
+                isEnabled: canCheckForUpdates,
+                action: onCheckForUpdates
             )
 
             Divider()
@@ -927,20 +956,18 @@ struct WeatherContextMenuView: View {
 
             WeatherContextMenuRow(
                 title: "Quit App",
-                systemImage: "power",
                 isEnabled: true,
                 action: onQuitApp
             )
         }
         .padding(6)
-        .frame(minWidth: 186)
+        .frame(minWidth: 164)
         .fixedSize()
     }
 }
 
 private struct WeatherContextMenuRow: View {
     let title: String
-    let systemImage: String
     let isEnabled: Bool
     let action: () -> Void
 
@@ -948,17 +975,14 @@ private struct WeatherContextMenuRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 13, weight: .medium))
-                    .frame(width: 18, alignment: .center)
+            HStack(spacing: 0) {
                 Text(title)
                     .font(.system(size: 13, weight: .regular))
                     .lineLimit(1)
                 Spacer(minLength: 10)
             }
             .foregroundStyle(isEnabled ? .primary : .tertiary)
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 12)
             .frame(height: 28)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(

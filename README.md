@@ -1,6 +1,6 @@
 # Weather Wallpaper
 
-A native macOS live-wallpaper app with persistent menu-bar weather, powered by SwiftUI, AppKit, Metal, Metal Performance Shaders, and Open-Meteo. Zero third-party dependencies, video loops, helper processes, analytics, or location tracking.
+A native macOS live-wallpaper app with persistent menu-bar weather, powered by SwiftUI, AppKit, Metal, Metal Performance Shaders, Open-Meteo, and Sparkle. Zero video loops, analytics, or location tracking.
 
 <p align="center">
   <a href="bento/weather-wallpaper-bento-16x10.png">
@@ -36,18 +36,17 @@ Output: `DerivedData/Build/Products/Release/Weather Wallpaper.app` (`CODE_SIGNIN
 
 ## In-App Updates & Release Requirements
 
-Weather Wallpaper includes a zero-dependency, fail-closed GitHub Releases updater (`Weather Wallpaper → Check for Updates…` and **Settings → About → Software Updates**) pinned to `tixtixtixtix/weather-wallpaper`. For the updater to trust and install a new release automatically, the GitHub Release must satisfy:
+Weather Wallpaper uses [Sparkle 2](https://sparkle-project.org/) (`Weather Wallpaper → Check for Updates…`, **Settings → About → Software Updates**, and gentle reminders in menu-bar mode) pinned to the signed multi-channel feed at `https://raw.githubusercontent.com/tixtixtixtix/weather-wallpaper/main/appcast.xml`, with automatic daily checks, pre-extraction archive verification (`SUVerifyUpdateBeforeExtraction = true`), signed feed verification (`SURequireSignedFeed = true`), and explicit user consent required before installing (`SUAllowsAutomaticUpdates = false`).
 
-- **Strict SemVer tag & bundle version:** Tag releases as `vX.Y.Z` (or `vX.Y.Z-beta.1` for opt-in prereleases). The extracted `Contents/Info.plist` must set `CFBundleIdentifier` to `com.weatherwallpaper.mac` and `CFBundleShortVersionString` to the exact same `X.Y.Z` (strictly newer than the installed app; drafts are always ignored).
-- **Archive packaging:** Upload one macOS `.zip` containing a single top-level `Weather Wallpaper.app` bundle (e.g., `WeatherWallpaper-1.1.0.zip`, or architecture-tagged `-arm64.zip` / `-x86_64.zip` / `-universal.zip`; `.dSYM.zip` files are ignored):
-  ```sh
-  ditto -c -k --keepParent --norsrc "Weather Wallpaper.app" "WeatherWallpaper-1.1.0.zip"
-  ```
-- **SHA-256 digest:** GitHub automatically publishes an immutable `sha256:...` asset `digest` via the Releases API. Optionally also attach `SHA256SUMS.txt` or `<archive>.zip.sha256` (`shasum -a 256 WeatherWallpaper-1.1.0.zip > SHA256SUMS.txt`). Releases without a verifiable SHA-256 digest are rejected.
-- **Cryptographic authenticity (one of the following is mandatory):**
-  1. **Apple Developer ID signing (recommended):** Sign both the installed app and the release app with the same Apple Developer ID Team ID and Hardened Runtime (and notarize). The updater verifies the extracted bundle strictly against the running app's Team ID, bundle ID, and designated requirement via `Security.framework`.
-  2. **Detached Ed25519 signature (for ad-hoc / open-source builds):** Embed a Base64-encoded 32-byte Curve25519 public key in `UpdatePolicy.embeddedEd25519PublicKeyBase64` (`Sources/WeatherWallpaper/Services/Updater/UpdatePolicy.swift`), and attach `<archive>.zip.sig` (raw 64-byte or Base64 Ed25519 signature over the exact `.zip` bytes). Use `Scripts/release.sh` (or `swift Scripts/sign-release.swift sign <archive.zip>`) to build, hash, sign, and verify release artifacts with a locally stored private key (`~/.config/weather-wallpaper/release-ed25519.key`). When both Developer ID and an embedded Ed25519 key are configured, both checks are enforced.
-- **Fail-closed fallback:** Ad-hoc builds without an embedded Ed25519 key, sandboxed builds, or apps running from App Translocation or a read-only folder abort without modifying disk and offer a link to the GitHub Releases page.
+To publish a release that Sparkle trusts and installs automatically:
+
+1. **Bump versions:** Increment both `MARKETING_VERSION` (`CFBundleShortVersionString`, e.g. `1.0.3`) and `CURRENT_PROJECT_VERSION` (`CFBundleVersion`, e.g. `4`) in `WeatherWallpaper.xcodeproj`.
+2. **Build, package, sign & update `appcast.xml`:** Run `Scripts/release.sh` (uses your Ed25519 signing key at `~/.config/weather-wallpaper/release-ed25519.key` matching `SUPublicEDKey` in `Configuration/Info.plist`):
+   ```sh
+   Scripts/release.sh
+   ```
+   Optional: pass `SPARKLE_NOTES_FILE=notes.md` to embed Markdown release notes inline in the signed appcast, and `SPARKLE_CHANNEL=beta` (auto-set when the version contains `-`) for prereleases. The script merges the new item into the repository's `appcast.xml` so stable and `beta` channels coexist, signs both the archive and `appcast.xml`, and writes `dist/WeatherWallpaper-X.Y.Z.zip`.
+3. **Publish on GitHub:** Create release tag `vX.Y.Z` on `tixtixtixtix/weather-wallpaper` (marking prereleases as *Pre-release*), upload `dist/WeatherWallpaper-X.Y.Z.zip`, and commit/push the updated `appcast.xml` to `main`. Sparkle verifies the EdDSA feed signature, the archive signature before extraction, and the app's code signature before atomically replacing and relaunching the app.
 
 ## Weather Data, Privacy & Credits
 

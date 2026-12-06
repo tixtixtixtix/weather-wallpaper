@@ -4,5 +4,8 @@
 <dict>
     <key>com.apple.security.app-sandbox</key>
     <false/>
+    <!-- Required for ad-hoc signed Hardened Runtime builds (no Team ID) to load embedded Sparkle.framework. -->
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
 </dict>
 </plist>

@@ -37,12 +37,8 @@ struct MainView: View {
             let action = openWindow
             model.showMainWindow = { WindowPresenceController.showMainWindow(using: action) }
             model.showSettingsWindow = { SettingsWindowCoordinator.shared.openSettings(using: action) }
-            model.showUpdateWindow = { UpdateWindowCoordinator.shared.openUpdateWindow(using: action) }
             SettingsWindowCoordinator.shared.openWindowHandler = {
                 action(id: SettingsWindow.id)
-            }
-            UpdateWindowCoordinator.shared.openWindowHandler = {
-                action(id: UpdateWindow.id)
             }
         }
     }
@@ -69,10 +65,10 @@ struct MainView: View {
         ToolbarItemGroup {
             Menu {
                 if model.wallpaperActive { Button("Remove Wallpaper", action: model.removeWallpaper) }
-                Button("Check for Updates…") {
-                    UpdateWindowCoordinator.shared.openUpdateWindow(using: openWindow)
-                    model.checkForUpdatesManually()
+                Button(model.pendingBackgroundUpdateVersion.map { "Install Update (v\($0))…" } ?? "Check for Updates…") {
+                    model.checkForUpdates()
                 }
+                .disabled(model.updater.isUpdaterActive && !model.updater.canCheckForUpdates)
                 Button("Weather Diagnostics…") { diagnosticsPresented = true }
                 Button("Settings…") { WindowPresenceController.showSettingsWindow(using: openWindow) }
                     .keyboardShortcut(",", modifiers: .command)
@@ -363,47 +359,21 @@ private struct MainInspectorView: View {
 }
 
 enum WeatherFormatting {
-    private final class PosixFormatterCache: @unchecked Sendable {
-        private let lock = NSLock()
-        private var formatters: [String: DateFormatter] = [:]
-        private let gregorian = Calendar(identifier: .gregorian)
-        private let posixLocale = Locale(identifier: "en_US_POSIX")
-
-        func string(from date: Date, zone: TimeZone, pattern: String) -> String {
-            let key = "\(pattern)|\(zone.identifier)|\(zone.secondsFromGMT())"
-            lock.lock()
-            defer { lock.unlock() }
-            let formatter: DateFormatter
-            if let existing = formatters[key] {
-                formatter = existing
-            } else {
-                let created = DateFormatter()
-                created.calendar = gregorian
-                created.locale = posixLocale
-                created.timeZone = zone
-                created.dateFormat = pattern
-                if formatters.count >= 32 {
-                    formatters.removeAll(keepingCapacity: true)
-                }
-                formatters[key] = created
-                formatter = created
-            }
-            return formatter.string(from: date)
-        }
-    }
-
-    private static let posixCache = PosixFormatterCache()
+    private static let gregorian = Calendar(identifier: .gregorian)
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
 
     static func temperature(_ celsius: Double) -> String {
         Measurement(value: celsius, unit: UnitTemperature.celsius)
             .formatted(.measurement(width: .abbreviated, usage: .weather,
                                     numberFormatStyle: .number.precision(.fractionLength(0))))
     }
+
     static func narrowTemperature(_ celsius: Double) -> String {
         Measurement(value: celsius, unit: UnitTemperature.celsius)
             .formatted(.measurement(width: .narrow, usage: .weather, hidesScaleName: true,
                                     numberFormatStyle: .number.precision(.fractionLength(0))))
     }
+
     static func time(_ date: Date, zone: TimeZone, format: TimeFormatPreference = .system) -> String {
         switch format {
         case .system:
@@ -411,11 +381,22 @@ enum WeatherFormatting {
             style.timeZone = zone
             return date.formatted(style)
         case .twelveHour:
-            return posixFormatted(date, zone: zone, pattern: "h:mm a")
+            return Date.VerbatimFormatStyle(
+                format: "\(hour: .defaultDigits(clock: .twelveHour, hourCycle: .oneBased)):\(minute: .twoDigits) \(dayPeriod: .standard(.abbreviated))",
+                locale: posixLocale,
+                timeZone: zone,
+                calendar: gregorian
+            ).format(date)
         case .twentyFourHour:
-            return posixFormatted(date, zone: zone, pattern: "HH:mm")
+            return Date.VerbatimFormatStyle(
+                format: "\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)",
+                locale: posixLocale,
+                timeZone: zone,
+                calendar: gregorian
+            ).format(date)
         }
     }
+
     static func hour(_ date: Date, zone: TimeZone, format: TimeFormatPreference = .system) -> String {
         switch format {
         case .system:
@@ -423,14 +404,20 @@ enum WeatherFormatting {
             style.timeZone = zone
             return date.formatted(style)
         case .twelveHour:
-            return posixFormatted(date, zone: zone, pattern: "h a")
+            return Date.VerbatimFormatStyle(
+                format: "\(hour: .defaultDigits(clock: .twelveHour, hourCycle: .oneBased)) \(dayPeriod: .standard(.abbreviated))",
+                locale: posixLocale,
+                timeZone: zone,
+                calendar: gregorian
+            ).format(date)
         case .twentyFourHour:
-            return posixFormatted(date, zone: zone, pattern: "HH':00'")
+            return Date.VerbatimFormatStyle(
+                format: "\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):00",
+                locale: posixLocale,
+                timeZone: zone,
+                calendar: gregorian
+            ).format(date)
         }
-    }
-
-    private static func posixFormatted(_ date: Date, zone: TimeZone, pattern: String) -> String {
-        posixCache.string(from: date, zone: zone, pattern: pattern)
     }
 }
 

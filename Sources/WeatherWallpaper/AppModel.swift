@@ -82,9 +82,9 @@ final class AppModel {
     var dynamicIconEnabled: Bool { preferences.effectiveDynamicIconEnabled }
     var isDynamicIconOverriddenByPreview: Bool { preferences.isPreviewWallpaperApplied }
     var staticAppIcon: StaticAppIcon { preferences.resolvedStaticAppIcon }
-    var automaticUpdateChecks: Bool { preferences.resolvedAutomaticUpdateChecks }
-    var includePrereleaseUpdates: Bool { preferences.resolvedIncludePrereleaseUpdates }
-    var skippedUpdateVersion: String? { preferences.skippedUpdateVersion }
+    var automaticUpdateChecks: Bool { updater.automaticallyChecksForUpdates }
+    var includePrereleaseUpdates: Bool { updater.includePrereleases }
+    var pendingBackgroundUpdateVersion: String? { updater.pendingBackgroundUpdateVersion }
 
     var dynamicIconStatusDescription: String {
         if isDynamicIconOverriddenByPreview {
@@ -125,10 +125,9 @@ final class AppModel {
 
     @ObservationIgnored let previewEnvironment: SceneEnvironment
     @ObservationIgnored let desktopEnvironment: SceneEnvironment
-    @ObservationIgnored let updateManager: UpdateManager
+    @ObservationIgnored let updater: SparkleUpdateController
     @ObservationIgnored var showMainWindow: (() -> Void)?
     @ObservationIgnored var showSettingsWindow: (() -> Void)?
-    @ObservationIgnored var showUpdateWindow: (() -> Void)?
     @ObservationIgnored var onShowInDockChanged: ((Bool) -> Void)?
     @ObservationIgnored var onAppIconKeyChanged: ((AppIconKey) -> Void)?
     @ObservationIgnored var onMenuBarStateChanged: (() -> Void)?
@@ -172,11 +171,9 @@ final class AppModel {
         let initial = SceneState.preview(kind: .partlyCloudy, time: .day)
         previewEnvironment = SceneEnvironment(scene: initial, renderLabel: "Weather preview")
         desktopEnvironment = SceneEnvironment(scene: initial, renderLabel: "Desktop wallpaper")
-        updateManager = UpdateManager(
-            automaticChecksEnabled: saved.resolvedAutomaticUpdateChecks,
-            includePrereleases: saved.resolvedIncludePrereleaseUpdates,
-            skippedVersion: saved.skippedUpdateVersion,
-            lastCheckedDate: saved.lastUpdateCheckDate
+        updater = SparkleUpdateController(
+            legacyAutomaticChecksPreference: saved.automaticUpdateChecks,
+            includePrereleases: saved.resolvedIncludePrereleaseUpdates
         )
         if let loadedSnapshot {
             previewKind = nil
@@ -192,18 +189,10 @@ final class AppModel {
             guard let self, self.started else { return }
             self.startHeartbeat()
         }
-        updateManager.onDidRecordCheckDate = { [weak self] date in
-            guard let self else { return }
-            self.preferences.lastUpdateCheckDate = date
+        updater.onDidMigrateLegacyAutomaticChecks = { [weak self] in
+            guard let self, self.preferences.automaticUpdateChecks != nil else { return }
+            self.preferences.automaticUpdateChecks = nil
             self.saveImmediately()
-        }
-        updateManager.onDidSkipVersion = { [weak self] version in
-            guard let self else { return }
-            self.preferences.skippedUpdateVersion = version
-            self.saveImmediately()
-        }
-        updateManager.onPresentUpdateWindow = { [weak self] in
-            self?.showUpdateWindow?()
         }
     }
 
@@ -228,14 +217,14 @@ final class AppModel {
         updateAppIcon(solarOverride: solar)
         syncDesktop()
         startHeartbeat()
-        updateManager.start()
+        updater.start()
     }
 
     func stop() {
         flushPendingSave()
         heartbeat?.cancel()
         weatherTask?.cancel()
-        updateManager.stop()
+        updater.stop()
         powerMonitor.stop()
         desktop.stop()
         for (center, token) in observations { center.removeObserver(token) }
@@ -419,23 +408,21 @@ final class AppModel {
     }
 
     func setAutomaticUpdateChecks(_ enabled: Bool) {
-        preferences.automaticUpdateChecks = enabled
-        updateManager.automaticChecksEnabled = enabled
-        saveImmediately()
+        updater.setAutomaticallyChecksForUpdates(enabled)
+        if preferences.automaticUpdateChecks != nil {
+            preferences.automaticUpdateChecks = nil
+            saveImmediately()
+        }
     }
 
     func setIncludePrereleaseUpdates(_ enabled: Bool) {
         preferences.includePrereleaseUpdates = enabled
-        updateManager.includePrereleases = enabled
+        updater.setIncludePrereleases(enabled)
         saveImmediately()
     }
 
-    func checkForUpdatesManually() {
-        updateManager.checkForUpdatesManually()
-    }
-
-    func clearSkippedUpdateVersion() {
-        updateManager.clearSkippedVersion()
+    func checkForUpdates() {
+        updater.checkForUpdates()
     }
 
     func refreshLoginItemStatus() {
@@ -799,9 +786,7 @@ final class AppModel {
             refreshDerivedSnapshotState(at: wakeTime)
             let solar = updateScenes(immediate: true)
             updateAppIcon(solarOverride: solar)
-            desktop.refreshCoverageIfRunning()
             startHeartbeat()
-            updateManager.performScheduledCheckIfDue()
         }
     }
 }

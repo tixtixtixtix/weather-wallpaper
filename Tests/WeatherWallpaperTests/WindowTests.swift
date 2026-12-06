@@ -421,23 +421,6 @@ final class WindowTests: XCTestCase {
         XCTAssertTrue(sawCalm)
     }
 
-    func testDesktopCoverageDetectsOpaqueMaximizedWindowsAndIgnoresTranslucentOrPartialWindows() {
-        let primaryHeight: CGFloat = 900
-        let visibleCocoa = CGRect(x: 0, y: 50, width: 1440, height: 825)
-        let visibleCG = DesktopCoverage.cgRect(fromCocoa: visibleCocoa, primaryScreenHeight: primaryHeight)
-        XCTAssertEqual(visibleCG, CGRect(x: 0, y: 25, width: 1440, height: 825))
-
-        let maximized = DesktopCoverage.WindowRect(bounds: CGRect(x: 0, y: 25, width: 1440, height: 825), layer: 0, alpha: 1.0, isOnscreen: true)
-        let partial = DesktopCoverage.WindowRect(bounds: CGRect(x: 100, y: 100, width: 900, height: 600), layer: 0, alpha: 1.0, isOnscreen: true)
-        let translucent = DesktopCoverage.WindowRect(bounds: visibleCG, layer: 0, alpha: 0.85, isOnscreen: true)
-        let floatingLayer = DesktopCoverage.WindowRect(bounds: visibleCG, layer: 25, alpha: 1.0, isOnscreen: true)
-
-        XCTAssertTrue(DesktopCoverage.isDisplayCovered(visibleCGRect: visibleCG, by: [maximized]))
-        XCTAssertFalse(DesktopCoverage.isDisplayCovered(visibleCGRect: visibleCG, by: [partial]))
-        XCTAssertFalse(DesktopCoverage.isDisplayCovered(visibleCGRect: visibleCG, by: [translucent]))
-        XCTAssertFalse(DesktopCoverage.isDisplayCovered(visibleCGRect: visibleCG, by: [floatingLayer]))
-    }
-
     @MainActor
     func testDevelopmentAndGenusSelectionAreExclusiveAndResetForLive() async {
         let model = AppModel()
@@ -554,33 +537,38 @@ final class WindowTests: XCTestCase {
     }
 
     @MainActor
-    func testMenuBarRightClickMenuOffersSettingsWallpaperToggleAndQuit() {
+    func testMenuBarRightClickMenuOffersSettingsWallpaperToggleUpdatesAndQuit() {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let model = AppModel()
         var openedSettings = 0
+        var checkedUpdates = 0
         var quitCalls = 0
         let controller = WeatherMenuBarController(
             model: model,
             openSettings: { openedSettings += 1 },
             openMainWindow: {},
+            checkForUpdates: { checkedUpdates += 1 },
             quit: { quitCalls += 1 }
         )
 
         let activeMenu = controller.makeContextMenu(wallpaperActive: true, canResumeWallpaper: true)
-        XCTAssertEqual(activeMenu.items.count, 4)
+        XCTAssertEqual(activeMenu.items.count, 5)
         XCTAssertEqual(activeMenu.items[0].title, "Open Settings")
         XCTAssertEqual(activeMenu.items[1].title, "Remove Wallpaper")
         XCTAssertTrue(activeMenu.items[1].isEnabled)
-        XCTAssertTrue(activeMenu.items[2].isSeparatorItem)
-        XCTAssertEqual(activeMenu.items[3].title, "Quit App")
-        XCTAssertNotNil(activeMenu.items[0].image)
-        XCTAssertNotNil(activeMenu.items[1].image)
-        XCTAssertNotNil(activeMenu.items[3].image)
+        XCTAssertEqual(activeMenu.items[2].title, "Check for Updates…")
+        XCTAssertTrue(activeMenu.items[2].isEnabled)
+        XCTAssertTrue(activeMenu.items[3].isSeparatorItem)
+        XCTAssertEqual(activeMenu.items[4].title, "Quit App")
+        XCTAssertNil(activeMenu.items[0].image)
+        XCTAssertNil(activeMenu.items[1].image)
+        XCTAssertNil(activeMenu.items[2].image)
+        XCTAssertNil(activeMenu.items[4].image)
 
         let inactiveEnabledMenu = controller.makeContextMenu(wallpaperActive: false, canResumeWallpaper: true)
         XCTAssertEqual(inactiveEnabledMenu.items[1].title, "Resume Wallpaper")
         XCTAssertTrue(inactiveEnabledMenu.items[1].isEnabled)
-        XCTAssertNotNil(inactiveEnabledMenu.items[1].image)
+        XCTAssertNil(inactiveEnabledMenu.items[1].image)
 
         let inactiveDisabledMenu = controller.makeContextMenu(wallpaperActive: false, canResumeWallpaper: false)
         XCTAssertEqual(inactiveDisabledMenu.items[1].title, "Resume Wallpaper")
@@ -588,7 +576,9 @@ final class WindowTests: XCTestCase {
 
         activeMenu.performActionForItem(at: 0)
         XCTAssertEqual(openedSettings, 1)
-        activeMenu.performActionForItem(at: 3)
+        activeMenu.performActionForItem(at: 2)
+        XCTAssertEqual(checkedUpdates, 1)
+        activeMenu.performActionForItem(at: 4)
         XCTAssertEqual(quitCalls, 1)
     }
 
@@ -605,8 +595,8 @@ final class WindowTests: XCTestCase {
             ).preferredColorScheme(.light)
         )
         lightHost.layoutSubtreeIfNeeded()
-        XCTAssertGreaterThanOrEqual(lightHost.fittingSize.width, 186)
-        XCTAssertLessThan(lightHost.fittingSize.width, 280)
+        XCTAssertGreaterThanOrEqual(lightHost.fittingSize.width, 164)
+        XCTAssertLessThan(lightHost.fittingSize.width, 260)
         XCTAssertGreaterThan(lightHost.fittingSize.height, 90)
         XCTAssertLessThan(lightHost.fittingSize.height, 160)
 

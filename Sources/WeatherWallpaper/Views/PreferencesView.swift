@@ -43,9 +43,6 @@ struct PreferencesView: View {
             SettingsWindowCoordinator.shared.openWindowHandler = {
                 action(id: SettingsWindow.id)
             }
-            UpdateWindowCoordinator.shared.openWindowHandler = {
-                action(id: UpdateWindow.id)
-            }
             history.reconcile(widgetAreaCount: model.widgetRainAreas.count)
             model.refreshLoginItemStatus()
             focusSidebar()
@@ -174,9 +171,7 @@ struct PreferencesView: View {
                     WidgetRainEmptyPane(model: model, onAddWidgetArea: addWidgetArea)
                 }
             case .about:
-                AboutSettingsPane(model: model, diagnosticsPresented: $diagnosticsPresented) {
-                    UpdateWindowCoordinator.shared.openUpdateWindow(using: openWindow)
-                }
+                AboutSettingsPane(model: model, diagnosticsPresented: $diagnosticsPresented)
             }
         }
         .formStyle(.grouped)
@@ -1010,7 +1005,6 @@ private struct WidgetAreaSettingsPane: View {
 private struct AboutSettingsPane: View {
     let model: AppModel
     @Binding var diagnosticsPresented: Bool
-    let openUpdateWindow: () -> Void
 
     var body: some View {
         SettingsPageHeader(pane: .about)
@@ -1033,7 +1027,7 @@ private struct AboutSettingsPane: View {
             .padding(.vertical, 2)
         }
 
-        SoftwareUpdatesSettingsSection(model: model, updater: model.updateManager, openUpdateWindow: openUpdateWindow)
+        SoftwareUpdatesSettingsSection(model: model, updater: model.updater)
 
         Section("Sources") {
             let provider = model.snapshot?.effectiveProvider ?? .openMeteo
@@ -1085,8 +1079,7 @@ private struct AboutSettingsPane: View {
 
 private struct SoftwareUpdatesSettingsSection: View {
     let model: AppModel
-    let updater: UpdateManager
-    let openUpdateWindow: () -> Void
+    let updater: SparkleUpdateController
 
     var body: some View {
         Section("Software Updates") {
@@ -1094,21 +1087,17 @@ private struct SoftwareUpdatesSettingsSection: View {
                 HStack(spacing: 10) {
                     Text(statusSummary)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Button(buttonTitle) {
-                        openUpdateWindow()
-                        if case .updateAvailable = updater.phase {
-                            return
-                        }
-                        updater.checkForUpdatesManually()
+                        .foregroundStyle(updater.pendingBackgroundUpdateVersion != nil ? .primary : .secondary)
+                    Button(updater.pendingBackgroundUpdateVersion != nil ? "Install Update…" : "Check for Updates…") {
+                        model.checkForUpdates()
                     }
                     .pillButton()
-                    .disabled(updater.phase.isBusy)
+                    .disabled(updater.isUpdaterActive && !updater.canCheckForUpdates)
                 }
             } label: {
                 SettingsRowLabel(title: "Updates", systemImage: "arrow.down.circle")
             }
-            .help("Checks GitHub Releases for \(UpdatePolicy.owner)/\(UpdatePolicy.repository). Updates are verified before installation and never installed without your consent.")
+            .help("Powered by Sparkle. Checks signed GitHub Releases for \(SparkleUpdateController.owner)/\(SparkleUpdateController.repository) and never installs without your consent.")
 
             Toggle(isOn: Binding(
                 get: { model.automaticUpdateChecks },
@@ -1116,7 +1105,7 @@ private struct SoftwareUpdatesSettingsSection: View {
             )) {
                 SettingsRowLabel(title: "Check for updates daily", systemImage: "arrow.triangle.2.circlepath")
             }
-            .help("Periodically checks GitHub Releases once per day. You will always be asked before downloading or installing.")
+            .help("Periodically checks for new updates once per day. You will always be asked before downloading or installing.")
 
             Toggle(isOn: Binding(
                 get: { model.includePrereleaseUpdates },
@@ -1124,65 +1113,17 @@ private struct SoftwareUpdatesSettingsSection: View {
             )) {
                 SettingsRowLabel(title: "Include prereleases", systemImage: "wrench.and.screwdriver")
             }
-            .help("Offer beta or release-candidate tags in addition to stable releases. Draft releases are always ignored.")
-
-            if let skipped = model.skippedUpdateVersion {
-                LabeledContent {
-                    HStack(spacing: 10) {
-                        Text("v\(skipped)")
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                        Button("Clear") {
-                            model.clearSkippedUpdateVersion()
-                        }
-                        .pillButton()
-                        .controlSize(.small)
-                    }
-                } label: {
-                    SettingsRowLabel(title: "Skipped version", systemImage: "forward.end")
-                }
-                .help("Automatic update prompts are suppressed for this version. Manual checks can still install it.")
-            }
-        }
-    }
-
-    private var buttonTitle: String {
-        switch updater.phase {
-        case .checking:
-            "Checking…"
-        case .updateAvailable:
-            "View Update…"
-        case .downloading, .verifying, .extracting, .installing:
-            "Updating…"
-        case .idle, .upToDate, .failed:
-            "Check for Updates…"
+            .help("Subscribe to the Sparkle beta channel in addition to stable releases.")
         }
     }
 
     private var statusSummary: String {
-        switch updater.phase {
-        case .checking:
-            return "Checking GitHub…"
-        case let .updateAvailable(update, _):
-            return "v\(update.version.canonicalString) available"
-        case .downloading:
-            return "Downloading…"
-        case .verifying:
-            return "Verifying…"
-        case .extracting:
-            return "Extracting…"
-        case .installing:
-            return "Installing…"
-        case .failed:
-            return "Last check failed"
-        case let .upToDate(date):
-            return "Up to date · \(date.formatted(date: .abbreviated, time: .shortened))"
-        case .idle:
-            if let last = updater.lastCheckedDate {
-                return "Checked \(last.formatted(date: .abbreviated, time: .shortened))"
-            }
-            return "GitHub Releases"
+        if let pending = updater.pendingBackgroundUpdateVersion {
+            return "v\(pending) ready"
         }
+        if let last = updater.lastUpdateCheckDate {
+            return "Checked \(last.formatted(date: .abbreviated, time: .shortened))"
+        }
+        return "GitHub Releases"
     }
 }

@@ -94,17 +94,15 @@ struct Preferences: Codable {
     var dynamicIconEnabled: Bool?
     var staticAppIcon: StaticAppIcon?
     // Optional software update preferences; nil keeps defaults. Never stores update URLs or trust overrides.
+    // `automaticUpdateChecks` is retained only for one-time migration into Sparkle's own UserDefaults.
     var automaticUpdateChecks: Bool?
     var includePrereleaseUpdates: Bool?
-    var skippedUpdateVersion: String?
-    var lastUpdateCheckDate: Date?
 
     var resolvedOpenOnHover: Bool { openOnHover ?? false }
     var resolvedHoverOpenDelay: Double { HoverOpenDelay.clamped(hoverOpenDelay ?? HoverOpenDelay.defaultDelay) }
     var resolvedShowInDock: Bool { showInDock ?? false }
     var resolvedDynamicIconEnabled: Bool { dynamicIconEnabled ?? true }
     var resolvedStaticAppIcon: StaticAppIcon { staticAppIcon ?? .partlyCloudy }
-    var resolvedAutomaticUpdateChecks: Bool { automaticUpdateChecks ?? true }
     var resolvedIncludePrereleaseUpdates: Bool { includePrereleaseUpdates ?? false }
     var isPreviewWallpaperApplied: Bool { wallpaperEnabled && wallpaperSource == .preview }
     /// Dynamic app icons are overridden off while a manual preview scene is applied as wallpaper.

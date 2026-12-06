@@ -28,10 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.onAppIconKeyChanged = { [weak self] key in
             self?.appIconController.apply(key: key)
         }
-        model.showUpdateWindow = { [weak self] in
-            self?.openUpdateWindow()
-        }
-        model.updateManager.onPrepareForRelaunch = { [weak self] in
+        model.updater.onPrepareForRelaunch = { [weak self] in
             self?.prepareForUpdateRelaunch()
         }
         // Install the menu bar status item before Metal initialization so it appears immediately.
@@ -71,10 +68,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         SettingsWindowCoordinator.shared.openSettings()
     }
 
-    private func openUpdateWindow() {
-        UpdateWindowCoordinator.shared.openUpdateWindow()
-    }
-
     private func prepareForUpdateRelaunch() {
         menuBarController?.stop()
         menuBarController = nil
@@ -108,13 +101,6 @@ private struct WeatherWallpaperModernApp: App {
         .windowResizability(.contentMinSize)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
-
-        Window("Software Update", id: UpdateWindow.id) {
-            SoftwareUpdateView(model: delegate.model, updater: delegate.model.updateManager)
-        }
-        .windowResizability(.contentSize)
-        .defaultLaunchBehavior(.suppressed)
-        .restorationBehavior(.disabled)
     }
 }
 
@@ -130,11 +116,6 @@ private struct WeatherWallpaperLegacyApp: App {
         .windowToolbarStyle(.unified(showsTitle: false))
         .defaultSize(width: 720, height: 580)
         .windowResizability(.contentMinSize)
-
-        Window("Software Update", id: UpdateWindow.id) {
-            SoftwareUpdateView(model: delegate.model, updater: delegate.model.updateManager)
-        }
-        .windowResizability(.contentSize)
     }
 }
 
@@ -159,10 +140,10 @@ private struct WallpaperCommands: Commands {
 
     var body: some Commands {
         CommandGroup(after: .appInfo) {
-            Button("Check for Updates…") {
-                UpdateWindowCoordinator.shared.openUpdateWindow(using: openWindow)
-                model.checkForUpdatesManually()
+            Button(model.pendingBackgroundUpdateVersion.map { "Install Update (v\($0))…" } ?? "Check for Updates…") {
+                model.checkForUpdates()
             }
+            .disabled(model.updater.isUpdaterActive && !model.updater.canCheckForUpdates)
         }
         CommandGroup(replacing: .newItem) {
             Button("Show Weather Wallpaper") { WindowPresenceController.showMainWindow(using: openWindow) }
