@@ -30,11 +30,13 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
     private var pendingOpenWork: DispatchWorkItem?
     private var pendingCloseWork: DispatchWorkItem?
 
-    private struct StatusButtonState: Equatable {
+    struct StatusButtonState: Equatable {
         let symbolName: String
         let tempText: String?
         let isStale: Bool
+        let pendingUpdateVersion: String?
         let accessibilityLabel: String
+        let toolTip: String?
     }
 
     private var menuBarUpdateScheduled = false
@@ -465,6 +467,9 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
                 self?.closePanel(animated: false)
                 self?.openMainWindowHandler()
             },
+            onCheckForUpdates: { [weak self] in
+                self?.handleCheckForUpdates()
+            },
             usesStandaloneSurface: false
         )
         let hosting = NSHostingView(rootView: rootView)
@@ -840,41 +845,62 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    private func updateStatusButton() {
-        guard let button = statusItem?.button else { return }
-
-        let symbolName = model.snapshot?.symbolName ?? "cloud.sun"
-        let tempText = model.snapshot.map { WeatherFormatting.narrowTemperature($0.temperatureCelsius) }
-        let accessibilityLabel: String
-        if let snapshot = model.snapshot {
-            let cityName = model.city?.name ?? "Weather"
-            let stale = model.isStale ? ", cached" : ""
-            accessibilityLabel = "\(cityName): \(WeatherFormatting.temperature(snapshot.temperatureCelsius)), \(snapshot.conditionDescription)\(stale)"
+    static func buildStatusButtonState(
+        snapshot: WeatherSnapshot?,
+        cityName: String?,
+        isStale: Bool,
+        pendingUpdateVersion: String?
+    ) -> StatusButtonState {
+        let symbolName = snapshot?.symbolName ?? "cloud.sun"
+        let tempText = snapshot.map { WeatherFormatting.narrowTemperature($0.temperatureCelsius) }
+        var accessibilityLabel: String
+        if let snapshot {
+            let resolvedCity = cityName ?? "Weather"
+            let stale = isStale ? ", cached" : ""
+            accessibilityLabel = "\(resolvedCity): \(WeatherFormatting.temperature(snapshot.temperatureCelsius)), \(snapshot.conditionDescription)\(stale)"
         } else {
             accessibilityLabel = "Weather Wallpaper"
         }
+        let toolTip: String?
+        if let pendingUpdateVersion {
+            accessibilityLabel += ", update v\(pendingUpdateVersion) available"
+            toolTip = "Update available: Weather Wallpaper v\(pendingUpdateVersion)"
+        } else {
+            toolTip = nil
+        }
 
-        let nextState = StatusButtonState(
+        return StatusButtonState(
             symbolName: symbolName,
             tempText: tempText,
+            isStale: isStale,
+            pendingUpdateVersion: pendingUpdateVersion,
+            accessibilityLabel: accessibilityLabel,
+            toolTip: toolTip
+        )
+    }
+
+    private func updateStatusButton() {
+        guard let button = statusItem?.button else { return }
+
+        let nextState = Self.buildStatusButtonState(
+            snapshot: model.snapshot,
+            cityName: model.city?.name,
             isStale: model.isStale,
-            accessibilityLabel: accessibilityLabel
+            pendingUpdateVersion: model.pendingBackgroundUpdateVersion
         )
         guard nextState != lastStatusButtonState else { return }
         lastStatusButtonState = nextState
 
         let symbolConfig = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
-        let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+        let image = NSImage(systemSymbolName: nextState.symbolName, accessibilityDescription: nil)?
             .withSymbolConfiguration(symbolConfig)
         image?.isTemplate = true
         button.image = image
 
-        if let tempText {
-            let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
-            let title = NSMutableAttributedString(
-                string: " \(tempText)",
-                attributes: [.font: font]
-            )
+        let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        let title = NSMutableAttributedString()
+        if let tempText = nextState.tempText {
+            title.append(NSAttributedString(string: " \(tempText)", attributes: [.font: font]))
             if nextState.isStale,
                let clock = NSImage(systemSymbolName: "clock", accessibilityDescription: nil)?
                 .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10.5, weight: .medium)) {
@@ -885,11 +911,20 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
                 title.append(NSAttributedString(string: " ", attributes: [.font: font]))
                 title.append(NSAttributedString(attachment: attachment))
             }
-            button.attributedTitle = title
-        } else {
-            button.attributedTitle = NSAttributedString(string: "")
         }
-        button.setAccessibilityLabel(accessibilityLabel)
+        if nextState.pendingUpdateVersion != nil,
+           let updateBadge = NSImage(systemSymbolName: "arrow.down.circle.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)) {
+            updateBadge.isTemplate = true
+            let attachment = NSTextAttachment()
+            attachment.image = updateBadge
+            attachment.bounds = NSRect(x: 0, y: -1, width: updateBadge.size.width, height: updateBadge.size.height)
+            title.append(NSAttributedString(string: " ", attributes: [.font: font]))
+            title.append(NSAttributedString(attachment: attachment))
+        }
+        button.attributedTitle = title
+        button.toolTip = nextState.toolTip
+        button.setAccessibilityLabel(nextState.accessibilityLabel)
     }
 }
 

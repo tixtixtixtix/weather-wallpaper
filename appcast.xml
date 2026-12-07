@@ -9,6 +9,18 @@ IMPORTANT: This file was signed by Sparkle EdDSA. Any modifications require re-s
     <description>Signed software updates for Weather Wallpaper.</description>
     <language>en</language>
     <item>
+      <title>Version 1.0.6</title>
+      <pubDate>Mon, 07 Dec 2026 14:27:59 +0000</pubDate>
+      <sparkle:version>7</sparkle:version>
+      <sparkle:shortVersionString>1.0.6</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description sparkle:format="markdown">- Overhauled fractal lightning with a thicker, more commanding main return-stroke channel, shorter high-noise organic segments across a 3-tier branching hierarchy, and a zero-overlap tile-culled max-SDF Metal pipeline that eliminates bright overlapping joints and branch forks in both direct and bloom passes
+- Added gentle background update indicators in the menu bar status item, weather popover capsule, and main window toolbar when a scheduled Sparkle update is ready, and refined scheduled update presentation across Dock and menu-bar modes
+- Added unit and GPU rendering tests verifying organic lightning geometry, zero-overlap joint uniformity, trunk width, and pending background update UI indicators</description>
+      <sparkle:fullReleaseNotesLink>https://github.com/tixtixtixtix/weather-wallpaper/releases/tag/v1.0.6</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.0.6/WeatherWallpaper-1.0.6.zip" length="12410888" type="application/octet-stream" sparkle:edSignature="odMb7qC97nqkB9a82RluO7VwQDaLYK32S0cPXlIx+Pc9i6I059EHTe/MCFqSLvaYASnhKV/4snF8aD5tMpgGBQ==" />
+    </item>
+    <item>
       <title>Version 1.0.5</title>
       <pubDate>Sun, 06 Dec 2026 19:21:41 +0000</pubDate>
       <sparkle:version>6</sparkle:version>
@@ -18,7 +30,7 @@ IMPORTANT: This file was signed by Sparkle EdDSA. Any modifications require re-s
 - Hardened offline weather cache storage (`0700`/`0600` permissions, `O_NOFOLLOW` symlink rejection, 256 KiB read cap, atomic temp-file writes, and serialized background saves)
 - Explicitly disabled Sparkle system profile telemetry (`SUSendProfileInfo = false`), hardened `Scripts/release.sh` with strict metadata validation and absolute tool paths, and added automated security tests</description>
       <sparkle:fullReleaseNotesLink>https://github.com/tixtixtixtix/weather-wallpaper/releases/tag/v1.0.5</sparkle:fullReleaseNotesLink>
-      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.0.5/WeatherWallpaper-1.0.5.zip" length="12365690" type="application/octet-stream" sparkle:edSignature="Jm2SpOMd4UFXeAhpxAcl4q2W10T0T4D6G7W4rQzExVWXeFAjVQ5sXZx0T7NLQdCHMWqgtJqg3gzo/BqgOpDABQ==" />
+      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.0.5/WeatherWallpaper-1.0.5.zip" length="12365690" type="application/octet-stream" sparkle:edSignature="Jm2SpOMd4UFXeAhpxAcl4q2W10T0T4D6G7W4rQzExVWXeFAjVQ5sXZx0T7NLQdCHMWqgtJqg3gzo/BqgOpDABQ=="></enclosure>
     </item>
     <item>
       <title>Version 1.0.4</title>
@@ -47,6 +59,6 @@ IMPORTANT: This file was signed by Sparkle EdDSA. Any modifications require re-s
   </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: 0EBqW9UE1jyLlaahKc6vNUB9ucvVxdOC3NqlNvF3LBvcLfmkl0O2Qtt3H9ZURNq/Iydu3liHC3RTOvMDQTPhCA==
-length: 4440
+edSignature: 9A4D8ntr5M9zYFBoSs3O6SChn6DyokDs2IYNkMcEm7+jk48/2ucy6jDCtVL7hmRJAiFJwq0G1qJbNVOLeTgGDw==
+length: 5943
 -->

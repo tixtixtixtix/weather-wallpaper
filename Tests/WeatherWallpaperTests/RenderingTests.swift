@@ -2717,6 +2717,102 @@ final class RenderingTests: XCTestCase {
     }
 
     @MainActor
+    func testOverhauledLightningEliminatesOverlapJointHotspotsAndWidensTrunk() async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal is unavailable on this host") }
+        let resources = try MetalResources.shared.get()
+        width = 1280; height = 800
+        let scene = SceneState.preview(kind: .thunderstorm, time: .night)
+        let strike = LightningSample(origin: 0.54, seed: 137, intensity: 0.22, reach: 0.90, progress: 1)
+        var policy = RenderPolicy()
+        policy.bloom = false
+        policy.particleScale = 0
+        let lit = try render(scene, resources: resources, policy: policy, strike: strike)
+        policy.permitsLightning = false
+        let quiet = try render(scene, resources: resources, policy: policy)
+
+        func deltaLuminance(at uv: SIMD2<Float>) -> Double {
+            let x = max(0, min(width - 1, Int((uv.x * Float(width)).rounded())))
+            let y = max(0, min(height - 1, Int((uv.y * Float(height)).rounded())))
+            let idx = (y * width + x) * 4
+            let dR = max(0, Int(lit[idx]) - Int(quiet[idx]))
+            let dG = max(0, Int(lit[idx + 1]) - Int(quiet[idx + 1]))
+            let dB = max(0, Int(lit[idx + 2]) - Int(quiet[idx + 2]))
+            return Double(dR + dG + dB) / 3.0
+        }
+
+        let segments = FractalLightning.segments(for: strike)
+        let trunk = Array(segments.prefix(FractalLightning.trunkSegmentCount))
+        // Sample lower unoccluded trunk (y > 0.84) at low non-clipping intensity:
+        // additive capsule joints previously spiked ~1.5-2.0x brighter than segment midpoints.
+        var maxJointRatio = 0.0
+        var checkedJoints = 0
+        for i in 1..<(trunk.count - 1) {
+            let joint = trunk[i].start
+            guard joint.y > 0.85, joint.y < 0.96 else { continue }
+            let prevMid = (trunk[i - 1].start + trunk[i - 1].end) * 0.5
+            let nextMid = (trunk[i].start + trunk[i].end) * 0.5
+            let midAvg = (deltaLuminance(at: prevMid) + deltaLuminance(at: nextMid)) * 0.5
+            guard midAvg > 25 else { continue }
+            let jointLum = deltaLuminance(at: joint)
+            maxJointRatio = max(maxJointRatio, jointLum / midAvg)
+            checkedJoints += 1
+        }
+        XCTAssertGreaterThan(checkedJoints, 4)
+        XCTAssertLessThan(maxJointRatio, 1.15, "Segment joints must not stack brighter than segment midpoints")
+
+        // Verify the lower main channel has a broad, commanding visual width at peak strike.
+        let peakStrike = LightningSample(origin: 0.54, seed: 137, intensity: 0.65, reach: 0.90, progress: 1)
+        var peakPolicy = RenderPolicy()
+        peakPolicy.particleScale = 0
+        let peakLit = try render(scene, resources: resources, policy: peakPolicy, strike: peakStrike)
+        let probe = try XCTUnwrap(trunk.first { $0.start.y > 0.88 && $0.start.y < 0.94 })
+        let row = max(0, min(height - 1, Int((probe.start.y * Float(height)).rounded())))
+        let centerX = max(0, min(width - 1, Int((probe.start.x * Float(width)).rounded())))
+        var brightWidth = 0
+        for dx in -20...20 {
+            let x = max(0, min(width - 1, centerX + dx))
+            let idx = (row * width + x) * 4
+            if peakLit[idx] > 210 && peakLit[idx + 1] > 210 && peakLit[idx + 2] > 220 {
+                brightWidth += 1
+            }
+        }
+        XCTAssertGreaterThanOrEqual(brightWidth, 6, "Main trunk core should read as a thick, commanding channel")
+    }
+
+    @MainActor
+    func testOptionalLightningOverhaulReview() async throws {
+        guard let path = ProcessInfo.processInfo.environment["WEATHER_WALLPAPER_LIGHTNING_REVIEW"] else {
+            throw XCTSkip("Set WEATHER_WALLPAPER_LIGHTNING_REVIEW to write high-res lightning comparison captures")
+        }
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal unavailable") }
+        let resources = try MetalResources.shared.get()
+        let directory = URL(fileURLWithPath: path)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        width = 1440; height = 900
+        var policy = RenderPolicy()
+        policy.particleScale = 0
+
+        for seed: Float in [41, 137, 293, 512] {
+            let strike = LightningSample(origin: 0.52, seed: seed, intensity: 0.68, reach: 0.90, progress: 1)
+            let night = try render(.preview(kind: .thunderstorm, time: .night), resources: resources, policy: policy, strike: strike)
+            try writePNG(night, to: directory.appendingPathComponent("lightning-night-seed-\(Int(seed)).png"))
+        }
+        let duskStrike = LightningSample(origin: 0.56, seed: 137, intensity: 0.68, reach: 0.90, progress: 1)
+        let dusk = try render(.preview(kind: .thunderstorm, time: .dusk), resources: resources, policy: policy, strike: duskStrike)
+        try writePNG(dusk, to: directory.appendingPathComponent("lightning-dusk-seed-137.png"))
+
+        let day = try render(.preview(kind: .thunderstorm, time: .day), resources: resources, policy: policy, strike: duskStrike)
+        try writePNG(day, to: directory.appendingPathComponent("lightning-day-seed-137.png"))
+
+        // Low-intensity unclipped capture to inspect joints and branch forks closely for any overlap artifact.
+        var noBloom = policy
+        noBloom.bloom = false
+        let lowStrike = LightningSample(origin: 0.52, seed: 137, intensity: 0.25, reach: 0.90, progress: 1)
+        let low = try render(.preview(kind: .thunderstorm, time: .night), resources: resources, policy: noBloom, strike: lowStrike)
+        try writePNG(low, to: directory.appendingPathComponent("lightning-low-nobloom-seed-137.png"))
+    }
+
+    @MainActor
     func testHybridUsesSmallSharedVolumeAndReleasesBoundedTargets() async throws {
         guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal unavailable") }
         let resources = try MetalResources.shared.get()

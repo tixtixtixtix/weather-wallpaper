@@ -2,9 +2,22 @@ import Metal
 import MetalPerformanceShaders
 import WeatherCore
 
-private struct LightningGPUInstance {
-    let endpoints: SIMD4<Float>
-    let appearance: SIMD4<Float>
+private struct LightningGPUSegment {
+    let endpoints: SIMD4<Float> // metric a.xy, b.zw
+    let profile: SIMD4<Float>   // widthA, widthB, brightnessA, brightnessB
+    let meta: SIMD4<Float>      // progressA, progressB, supportRadius, invLenSq
+}
+
+private struct LightningGPUTile {
+    let rect: SIMD4<Float>      // metric minX, minY, maxX, maxY
+    let span: SIMD4<UInt32>     // index offset, segment count, 0, 0
+}
+
+private struct LightningCacheKey: Equatable {
+    let origin: Float
+    let seed: Float
+    let reach: Float
+    let aspect: Float
 }
 
 private struct MeteorDraw {
@@ -37,9 +50,11 @@ final class SceneCompositor {
     private let permitsLightCache: Bool
     private let usesBottomFadeScissor: Bool
     private let frameHistory: CloudFrameHistory?
-    private var lightningBuffer: MTLBuffer?
-    private var lightningCount = 0
-    private var lightningKey: SIMD3<Float>?
+    private var lightningSegmentBuffer: MTLBuffer?
+    private var lightningTileBuffer: MTLBuffer?
+    private var lightningIndexBuffer: MTLBuffer?
+    private var lightningTileCount = 0
+    private var lightningKey: LightningCacheKey?
     private var cachedCloudUniforms: ShaderUniforms?
     private var cachedCloudSize: (width: Int, height: Int)?
     private(set) var cloudReuseCount = 0
@@ -120,8 +135,10 @@ final class SceneCompositor {
         cachedCloudUniforms = nil
         cachedCloudSize = nil
         frameHistory?.invalidate()
-        lightningBuffer = nil
-        lightningCount = 0
+        lightningSegmentBuffer = nil
+        lightningTileBuffer = nil
+        lightningIndexBuffer = nil
+        lightningTileCount = 0
         lightningKey = nil
         cloudPass.colorAttachments[0].texture = nil
         cloudPass.colorAttachments[1].texture = nil
@@ -131,35 +148,130 @@ final class SceneCompositor {
 
     private func prepareLightning(_ uniforms: ShaderUniforms) {
         guard uniforms.lightning.z > 0.001 && uniforms.options.y > 0 else { return }
-        let key = SIMD3(uniforms.lightning.x, uniforms.lightning.y, uniforms.lightning.w)
-        guard key != lightningKey || lightningBuffer == nil else { return }
-        let sample = LightningSample(origin: key.x, seed: key.y, intensity: 1, reach: key.z)
-        let instances = FractalLightning.segments(for: sample).map { segment in
-            LightningGPUInstance(endpoints: SIMD4(segment.start.x, segment.start.y, segment.end.x, segment.end.y),
-                appearance: SIMD4(segment.width, segment.brightness,
-                                  max(0, (segment.start.y - 0.065) / max(0.1, sample.reach)), 0))
+        let aspect = max(0.05, uniforms.viewport.w)
+        let key = LightningCacheKey(origin: uniforms.lightning.x, seed: uniforms.lightning.y,
+                                    reach: uniforms.lightning.w, aspect: aspect)
+        guard key != lightningKey || lightningTileBuffer == nil else { return }
+        lightningKey = key
+        lightningSegmentBuffer = nil
+        lightningTileBuffer = nil
+        lightningIndexBuffer = nil
+        lightningTileCount = 0
+
+        let sample = LightningSample(origin: key.origin, seed: key.seed, intensity: 1, reach: key.reach)
+        let rawSegments = FractalLightning.segments(for: sample)
+        guard !rawSegments.isEmpty else { return }
+
+        var gpuSegments: [LightningGPUSegment] = []
+        gpuSegments.reserveCapacity(rawSegments.count)
+        var minX = Float.greatestFiniteMagnitude
+        var minY = Float.greatestFiniteMagnitude
+        var maxX = -Float.greatestFiniteMagnitude
+        var maxY = -Float.greatestFiniteMagnitude
+
+        for segment in rawSegments {
+            let a = SIMD2(segment.start.x * aspect, segment.start.y)
+            let b = SIMD2(segment.end.x * aspect, segment.end.y)
+            let ab = b - a
+            let lenSq = max(0.0000001, ab.x * ab.x + ab.y * ab.y)
+            let support = max(max(segment.width, segment.endWidth) * 8.5, 0.022)
+            gpuSegments.append(LightningGPUSegment(
+                endpoints: SIMD4(a.x, a.y, b.x, b.y),
+                profile: SIMD4(segment.width, segment.endWidth, segment.brightness, segment.endBrightness),
+                meta: SIMD4(segment.startProgress, segment.endProgress, support, 1 / lenSq)
+            ))
+            minX = min(minX, min(a.x, b.x) - support)
+            minY = min(minY, min(a.y, b.y) - support)
+            maxX = max(maxX, max(a.x, b.x) + support)
+            maxY = max(maxY, max(a.y, b.y) + support)
         }
-        lightningBuffer = instances.withUnsafeBytes { bytes in
+
+        let bboxMinX = max(0, minX)
+        let bboxMinY = max(0, minY)
+        let bboxMaxX = min(aspect, maxX)
+        let bboxMaxY = min(1, maxY)
+        guard bboxMaxX > bboxMinX, bboxMaxY > bboxMinY else { return }
+
+        let targetCell: Float = 0.045
+        let cols = max(1, min(32, Int(ceil((bboxMaxX - bboxMinX) / targetCell))))
+        let rows = max(1, min(32, Int(ceil((bboxMaxY - bboxMinY) / targetCell))))
+        let cellW = (bboxMaxX - bboxMinX) / Float(cols)
+        let cellH = (bboxMaxY - bboxMinY) / Float(rows)
+        let invCellW = 1 / max(0.00001, cellW)
+        let invCellH = 1 / max(0.00001, cellH)
+
+        var buckets = [[UInt16]](repeating: [], count: cols * rows)
+        for (index, segment) in gpuSegments.enumerated() {
+            let r = segment.meta.z
+            let sMinX = min(segment.endpoints.x, segment.endpoints.z) - r
+            let sMaxX = max(segment.endpoints.x, segment.endpoints.z) + r
+            let sMinY = min(segment.endpoints.y, segment.endpoints.w) - r
+            let sMaxY = max(segment.endpoints.y, segment.endpoints.w) + r
+            guard sMaxX >= bboxMinX, sMinX <= bboxMaxX, sMaxY >= bboxMinY, sMinY <= bboxMaxY else { continue }
+            let c0 = max(0, min(cols - 1, Int(floor((sMinX - bboxMinX) * invCellW))))
+            let c1 = max(0, min(cols - 1, Int(floor((sMaxX - bboxMinX) * invCellW))))
+            let r0 = max(0, min(rows - 1, Int(floor((sMinY - bboxMinY) * invCellH))))
+            let r1 = max(0, min(rows - 1, Int(floor((sMaxY - bboxMinY) * invCellH))))
+            let segIndex = UInt16(index)
+            for row in r0...r1 {
+                let rowBase = row * cols
+                for col in c0...c1 {
+                    buckets[rowBase + col].append(segIndex)
+                }
+            }
+        }
+
+        var tiles: [LightningGPUTile] = []
+        var flatIndices: [UInt16] = []
+        tiles.reserveCapacity(cols * rows / 3)
+        flatIndices.reserveCapacity(gpuSegments.count * 3)
+
+        for row in 0..<rows {
+            let y0 = bboxMinY + Float(row) * cellH
+            let y1 = (row + 1 == rows) ? bboxMaxY : (bboxMinY + Float(row + 1) * cellH)
+            let rowBase = row * cols
+            for col in 0..<cols {
+                let list = buckets[rowBase + col]
+                guard !list.isEmpty else { continue }
+                let x0 = bboxMinX + Float(col) * cellW
+                let x1 = (col + 1 == cols) ? bboxMaxX : (bboxMinX + Float(col + 1) * cellW)
+                let offset = UInt32(flatIndices.count)
+                flatIndices.append(contentsOf: list)
+                tiles.append(LightningGPUTile(rect: SIMD4(x0, y0, x1, y1),
+                                              span: SIMD4(offset, UInt32(list.count), 0, 0)))
+            }
+        }
+        guard !tiles.isEmpty, !flatIndices.isEmpty else { return }
+
+        lightningSegmentBuffer = gpuSegments.withUnsafeBytes { bytes in
             guard let address = bytes.baseAddress, !bytes.isEmpty else { return nil }
             return resources.device.makeBuffer(bytes: address, length: bytes.count, options: .storageModeShared)
         }
-        lightningCount = lightningBuffer == nil ? 0 : instances.count
-        lightningKey = key
+        lightningTileBuffer = tiles.withUnsafeBytes { bytes in
+            guard let address = bytes.baseAddress, !bytes.isEmpty else { return nil }
+            return resources.device.makeBuffer(bytes: address, length: bytes.count, options: .storageModeShared)
+        }
+        lightningIndexBuffer = flatIndices.withUnsafeBytes { bytes in
+            guard let address = bytes.baseAddress, !bytes.isEmpty else { return nil }
+            return resources.device.makeBuffer(bytes: address, length: bytes.count, options: .storageModeShared)
+        }
+        if lightningSegmentBuffer != nil, lightningTileBuffer != nil, lightningIndexBuffer != nil {
+            lightningTileCount = tiles.count
+        }
     }
 
     private func drawLightning(_ encoder: MTLRenderCommandEncoder, uniforms: inout ShaderUniforms, emission: Bool) {
         guard uniforms.lightning.z > 0.001, uniforms.options.y > 0,
-              let lightningBuffer, lightningCount > 0,
+              let lightningSegmentBuffer, let lightningTileBuffer, let lightningIndexBuffer,
+              lightningTileCount > 0,
               let pipeline = emission ? resources.lightningEmissionPipeline : resources.lightningPipeline else { return }
         encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<ShaderUniforms>.stride, index: 0)
-        encoder.setVertexBuffer(lightningBuffer, offset: 0, index: 1)
-        if uniforms.rendering.z < 0.5 {
-            encoder.setVertexTexture(resources.cloudAtlas, index: 0)
-            encoder.setFragmentTexture(resources.cloudAtlas, index: 0)
-        }
+        encoder.setVertexBuffer(lightningTileBuffer, offset: 0, index: 1)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<ShaderUniforms>.stride, index: 0)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: lightningCount)
+        encoder.setFragmentBuffer(lightningSegmentBuffer, offset: 0, index: 1)
+        encoder.setFragmentBuffer(lightningIndexBuffer, offset: 0, index: 2)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: lightningTileCount)
     }
 
     private static func closeVector(_ a: SIMD4<Float>, _ b: SIMD4<Float>, tolerance: Float) -> Bool {

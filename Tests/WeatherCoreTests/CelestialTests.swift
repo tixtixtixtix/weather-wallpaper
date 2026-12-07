@@ -97,8 +97,49 @@ final class CelestialTests: XCTestCase {
         let trunk = FractalLightning.segments(for: strike).prefix(FractalLightning.trunkSegmentCount)
         let tip = try XCTUnwrap(trunk.last)
         XCTAssertGreaterThan(tip.end.y, 0.90)
-        XCTAssertGreaterThan(tip.width, 0.001)
-        XCTAssertLessThanOrEqual(FractalLightning.segments(for: strike).count, 96)
+        XCTAssertGreaterThan(tip.width, 0.003)
+        XCTAssertLessThanOrEqual(FractalLightning.segments(for: strike).count, FractalLightning.maximumSegments)
+    }
+
+    func testOverhauledLightningHasThickerTrunkShorterSegmentsAndThreeTierHierarchy() throws {
+        let strike = LightningSample(origin: 0.52, seed: 137, intensity: 0.7, reach: 0.90)
+        let segments = FractalLightning.segments(for: strike)
+        let trunkCount = FractalLightning.trunkSegmentCount
+        XCTAssertEqual(trunkCount, 128)
+        XCTAssertGreaterThan(segments.count, trunkCount + 64)
+        XCTAssertLessThanOrEqual(segments.count, FractalLightning.maximumSegments)
+
+        let trunk = Array(segments.prefix(trunkCount))
+        XCTAssertGreaterThanOrEqual(trunk[0].width, 0.0045)
+        XCTAssertGreaterThanOrEqual(trunk[trunkCount - 1].endWidth, 0.0034)
+        XCTAssertLessThan(trunk[trunkCount - 1].width, trunk[0].width)
+
+        var totalLength: Float = 0
+        var totalTurn: Float = 0
+        for i in 0..<trunk.count {
+            let d = trunk[i].end - trunk[i].start
+            totalLength += sqrt(d.x * d.x + d.y * d.y)
+            if i + 1 < trunk.count {
+                XCTAssertEqual(trunk[i].end, trunk[i + 1].start)
+                XCTAssertEqual(trunk[i].endWidth, trunk[i + 1].width, accuracy: 0.00001)
+                XCTAssertEqual(trunk[i].endBrightness, trunk[i + 1].brightness, accuracy: 0.00001)
+                XCTAssertEqual(trunk[i].endProgress, trunk[i + 1].startProgress, accuracy: 0.00001)
+                let nextD = trunk[i + 1].end - trunk[i + 1].start
+                let a = d / max(0.00001, sqrt(d.x * d.x + d.y * d.y))
+                let b = nextD / max(0.00001, sqrt(nextD.x * nextD.x + nextD.y * nextD.y))
+                totalTurn += abs(a.x * b.y - a.y * b.x)
+            }
+        }
+        let meanSegmentLength = totalLength / Float(trunk.count)
+        XCTAssertLessThan(meanSegmentLength, 0.015, "Organic lightning requires short fractal segments")
+        XCTAssertGreaterThan(totalTurn, 8.0, "High-frequency fractal noise should create rich organic bends")
+
+        let primaries = segments.filter { $0.order == 1 }
+        let twigs = segments.filter { $0.order == 2 }
+        XCTAssertFalse(primaries.isEmpty, "Bolt must include primary forks")
+        XCTAssertFalse(twigs.isEmpty, "Bolt must include secondary twigs")
+        let maxPrimaryWidth = primaries.map(\.width).max() ?? 0
+        XCTAssertLessThan(maxPrimaryWidth, trunk[0].width * 0.50, "Main trunk must remain substantially thicker than side branches")
     }
 
     func testSolarInterpolationTakesShortPathAcrossNorthAndRotationSeams() {

@@ -196,6 +196,9 @@ final class AppModel {
             self.preferences.automaticUpdateChecks = nil
             self.saveImmediately()
         }
+        updater.onPendingBackgroundUpdateChanged = { [weak self] _ in
+            self?.onMenuBarStateChanged?()
+        }
     }
 
     var isLivePreview: Bool { previewKind == nil }

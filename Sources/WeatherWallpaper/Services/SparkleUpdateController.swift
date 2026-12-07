@@ -42,6 +42,7 @@ final class SparkleUpdateController {
 
     @ObservationIgnored var onPrepareForRelaunch: (() -> Void)?
     @ObservationIgnored var onDidMigrateLegacyAutomaticChecks: (() -> Void)?
+    @ObservationIgnored var onPendingBackgroundUpdateChanged: ((String?) -> Void)?
 
     @ObservationIgnored private var legacyAutomaticChecksPreference: Bool?
     @ObservationIgnored private var updaterController: SPUStandardUpdaterController?
@@ -78,7 +79,7 @@ final class SparkleUpdateController {
                 self?.lastUpdateCheckDate = updater.lastUpdateCheckDate
             },
             onPendingBackgroundUpdateChanged: { [weak self] version in
-                self?.pendingBackgroundUpdateVersion = version
+                self?.setPendingBackgroundUpdateVersion(version)
             }
         )
 
@@ -165,15 +166,39 @@ final class SparkleUpdateController {
         NSWorkspace.shared.open(Self.releasesWebURL)
     }
 
-    /// Only allow Sparkle to immediately present a scheduled background update when the app
-    /// is running with regular Dock presence and Sparkle requests immediate focus.
-    /// In menu-bar (`.accessory`) mode, defer to our gentle in-app reminder instead of opening
-    /// a hidden window behind other apps.
+    func setPendingBackgroundUpdateVersion(_ version: String?) {
+        let normalized = version?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolved = (normalized?.isEmpty == false) ? normalized : nil
+        guard pendingBackgroundUpdateVersion != resolved else { return }
+        pendingBackgroundUpdateVersion = resolved
+        onPendingBackgroundUpdateChanged?(resolved)
+    }
+
+    /// Allows Sparkle's standard user driver to handle scheduled updates for regular Dock apps
+    /// (where Sparkle natively defers non-immediate alerts until the app next becomes active).
+    /// In menu-bar (`.accessory`) or `.prohibited` modes, defers to our visible gentle reminders
+    /// (menu bar indicator, weather capsule button, and menus) so background alerts never get
+    /// stranded behind other apps or steal focus unexpectedly.
     nonisolated static func shouldSparklePresentScheduledUpdateImmediately(
         activationPolicy: NSApplication.ActivationPolicy,
         immediateFocus: Bool
     ) -> Bool {
-        activationPolicy == .regular && immediateFocus
+        _ = immediateFocus
+        return activationPolicy == .regular
+    }
+
+    /// Computes the gentle-reminder version string for `standardUserDriverWillHandleShowingUpdate`.
+    /// Tracks scheduled updates both when deferred by our delegate (`.accessory` mode) and while
+    /// Sparkle waits for app activation in `.regular` mode; cleared on user attention or session finish.
+    nonisolated static func pendingReminderVersion(
+        handleShowingUpdate: Bool,
+        userInitiated: Bool,
+        displayVersion: String
+    ) -> String? {
+        _ = handleShowingUpdate
+        guard !userInitiated else { return nil }
+        let trimmed = displayVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     /// Strict HTTPS + GitHub host/path validation for Sparkle initial appcast enclosure URLs.
@@ -378,7 +403,11 @@ private final class SparkleDelegateBridge: NSObject, SPUUpdaterDelegate, SPUStan
         forUpdate update: SUAppcastItem,
         state: SPUUserUpdateState
     ) {
-        let pendingVersion = handleShowingUpdate ? nil : update.displayVersionString
+        let pendingVersion = SparkleUpdateController.pendingReminderVersion(
+            handleShowingUpdate: handleShowingUpdate,
+            userInitiated: state.userInitiated,
+            displayVersion: update.displayVersionString
+        )
         runOnMain { [weak self] in
             self?.onPendingBackgroundUpdateChanged(pendingVersion)
         }

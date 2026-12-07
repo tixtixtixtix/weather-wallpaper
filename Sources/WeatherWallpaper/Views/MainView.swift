@@ -63,6 +63,13 @@ struct MainView: View {
                 .help("Apply to all displays. Your original wallpaper is not changed.")
         }
         ToolbarItemGroup {
+            if let pendingVersion = model.pendingBackgroundUpdateVersion {
+                Button(action: model.checkForUpdates) {
+                    Label("Update v\(pendingVersion)", systemImage: "arrow.down.circle.fill")
+                }
+                .disabled(model.updater.isUpdaterActive && !model.updater.canCheckForUpdates)
+                .help("Install Weather Wallpaper v\(pendingVersion)…")
+            }
             Menu {
                 if model.wallpaperActive { Button("Remove Wallpaper", action: model.removeWallpaper) }
                 Button(model.pendingBackgroundUpdateVersion.map { "Install Update (v\($0))…" } ?? "Check for Updates…") {

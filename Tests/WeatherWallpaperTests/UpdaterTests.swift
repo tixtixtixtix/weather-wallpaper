@@ -169,18 +169,20 @@ final class UpdaterTests: XCTestCase {
     }
 
     func testGentleScheduledUpdatePresentationPolicyDefersInMenuBarAccessoryMode() {
+        // Regular Dock mode delegates to Sparkle's native focus deferral (immediate or on next activation).
         XCTAssertTrue(
             SparkleUpdateController.shouldSparklePresentScheduledUpdateImmediately(
                 activationPolicy: .regular,
                 immediateFocus: true
             )
         )
-        XCTAssertFalse(
+        XCTAssertTrue(
             SparkleUpdateController.shouldSparklePresentScheduledUpdateImmediately(
                 activationPolicy: .regular,
                 immediateFocus: false
             )
         )
+        // Menu-bar (.accessory) and headless (.prohibited) modes defer to our visible gentle reminders.
         XCTAssertFalse(
             SparkleUpdateController.shouldSparklePresentScheduledUpdateImmediately(
                 activationPolicy: .accessory,
@@ -199,6 +201,61 @@ final class UpdaterTests: XCTestCase {
                 immediateFocus: true
             )
         )
+
+        // Pending reminder version tracks scheduled updates (both deferred and awaiting activation)
+        // and ignores user-initiated checks or empty versions.
+        XCTAssertNil(
+            SparkleUpdateController.pendingReminderVersion(
+                handleShowingUpdate: true,
+                userInitiated: true,
+                displayVersion: "1.0.6"
+            )
+        )
+        XCTAssertEqual(
+            SparkleUpdateController.pendingReminderVersion(
+                handleShowingUpdate: false,
+                userInitiated: false,
+                displayVersion: " 1.0.6 "
+            ),
+            "1.0.6"
+        )
+        XCTAssertEqual(
+            SparkleUpdateController.pendingReminderVersion(
+                handleShowingUpdate: true,
+                userInitiated: false,
+                displayVersion: "1.0.6"
+            ),
+            "1.0.6"
+        )
+        XCTAssertNil(
+            SparkleUpdateController.pendingReminderVersion(
+                handleShowingUpdate: false,
+                userInitiated: false,
+                displayVersion: "   "
+            )
+        )
+    }
+
+    @MainActor
+    func testPendingBackgroundUpdateVersionNotifiesMenuBarAndDeduplicates() {
+        let model = AppModel()
+        var menuBarNotifications = 0
+        model.onMenuBarStateChanged = {
+            menuBarNotifications += 1
+        }
+
+        model.updater.setPendingBackgroundUpdateVersion("1.0.6")
+        XCTAssertEqual(model.pendingBackgroundUpdateVersion, "1.0.6")
+        XCTAssertEqual(menuBarNotifications, 1)
+
+        // Duplicate value must not fire redundant menu bar syncs.
+        model.updater.setPendingBackgroundUpdateVersion(" 1.0.6 ")
+        XCTAssertEqual(menuBarNotifications, 1)
+
+        // Clearing resets the badge and notifies the menu bar.
+        model.updater.setPendingBackgroundUpdateVersion(nil)
+        XCTAssertNil(model.pendingBackgroundUpdateVersion)
+        XCTAssertEqual(menuBarNotifications, 2)
     }
 
     @MainActor

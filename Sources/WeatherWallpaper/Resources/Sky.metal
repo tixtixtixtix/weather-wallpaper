@@ -281,50 +281,98 @@ fragment float4 cloudFragment(CloudVertex in [[stage_in]], constant Uniforms &u 
     return float4(rollOff(color) * alpha, alpha);
 }
 
-struct LightningInstance { float4 endpoints; float4 appearance; };
+struct LightningGPUSegment {
+    float4 endpoints; // metric a.xy, b.zw
+    float4 profile;   // widthA, widthB, brightnessA, brightnessB
+    float4 meta;      // progressA, progressB, supportRadius, invLenSq
+};
+struct LightningGPUTile {
+    float4 rect;      // metric minX, minY, maxX, maxY
+    uint4 span;       // offset, count, 0, 0
+};
 struct LightningVertex {
     float4 position [[position]];
     float2 point;
-    float4 endpoints [[flat]];
-    float4 appearance [[flat]];
-    float visibility [[flat]];
+    uint2 span [[flat]];
 };
 vertex LightningVertex lightningVertex(uint vertexID [[vertex_id]], uint instance [[instance_id]],
-    constant Uniforms &u [[buffer(0)]], const device LightningInstance *segments [[buffer(1)]]) {
-    const float2 corners[] = { float2(0,-1), float2(1,-1), float2(0,1), float2(0,1), float2(1,-1), float2(1,1) };
-    LightningInstance line = segments[instance];
-    float2 metric = float2(u.viewport.w, 1);
-    float2 a = line.endpoints.xy * metric, b = line.endpoints.zw * metric;
-    float2 tangent = normalize(b - a + float2(0.000001, 0));
-    float2 perpendicular = float2(-tangent.y, tangent.x);
-    float width = max(line.appearance.x * 6, 2 / u.viewport.y);
+    constant Uniforms &u [[buffer(0)]], const device LightningGPUTile *tiles [[buffer(1)]]) {
+    const float2 corners[] = { float2(0,0), float2(1,0), float2(0,1), float2(0,1), float2(1,0), float2(1,1) };
+    LightningGPUTile tile = tiles[instance];
     float2 corner = corners[vertexID];
-    float2 point = mix(a - tangent * width, b + tangent * width, corner.x) + perpendicular * corner.y * width;
-    float2 screen = point / metric;
-    // A cheap bank-depth approximation is sufficient for a transient bolt. Never
-    // resample all cloud layers per lightning pixel (or per segment vertex).
-    float bank = (1 - smoothstep(0.60, 0.85, (line.endpoints.y + line.endpoints.w) * 0.5)) * u.clouds.x;
-    float visibility = u.rendering.z > 0.5 ? 1 : 1 - bank * 0.64;
-    return { float4(screen.x * 2 - 1, 1 - screen.y * 2, 0, 1), point, line.endpoints * float4(metric, metric), line.appearance, visibility };
+    // Exact corner selection preserves bit-identical edges between adjacent tiles (watertight, zero overlap).
+    float2 point = float2(corner.x < 0.5 ? tile.rect.x : tile.rect.z,
+                          corner.y < 0.5 ? tile.rect.y : tile.rect.w);
+    float2 screen = point / float2(u.viewport.w, 1);
+    return { float4(screen.x * 2 - 1, 1 - screen.y * 2, 0, 1), point, tile.span.xy };
 }
-float3 lightningRadiance(LightningVertex in, constant Uniforms &u, float widthScale, float gain) {
-    float2 a = in.endpoints.xy, b = in.endpoints.zw, ab = b - a;
-    float along = clamp(dot(in.point - a, ab) / max(0.0000001, dot(ab, ab)), 0.0, 1.0);
-    float distance = length(in.point - (a + ab * along));
-    float width = max(in.appearance.x * widthScale, 0.38 / u.viewport.y);
-    float core = exp(-pow(distance / width, 2) * 2.5);
-    float corona = exp(-pow(distance / (width * 3.2), 2)) * 0.10;
-    float leader = smoothstep(in.appearance.z - 0.07, in.appearance.z + 0.035, u.clock.z);
-    return (float3(1.0, 0.97, 0.95) * core + float3(0.30, 0.48, 1) * corona)
-        * in.appearance.y * u.lightning.z * leader * in.visibility * gain;
+float2 lightningField(float2 point, uint2 span, const device LightningGPUSegment *segments,
+                      const device ushort *indices, constant Uniforms &u, float widthScale, float minWidth) {
+    float maxCore = 0.0;
+    float maxSheath = 0.0;
+    uint end = span.x + span.y;
+    for (uint i = span.x; i < end; ++i) {
+        LightningGPUSegment seg = segments[indices[i]];
+        float2 a = seg.endpoints.xy;
+        float2 ab = seg.endpoints.zw - a;
+        float2 ap = point - a;
+        float along = saturate(dot(ap, ab) * seg.meta.w);
+        float2 delta = ap - ab * along;
+        float d2 = dot(delta, delta);
+        float support = seg.meta.z;
+        if (d2 >= support * support) continue;
+
+        float prog = mix(seg.meta.x, seg.meta.y, along);
+        float leader = smoothstep(prog - 0.08, prog + 0.03, u.clock.z);
+        if (leader <= 0.0001) continue;
+
+        float d = sqrt(d2);
+        float rawWidth = mix(seg.profile.x, seg.profile.y, along) * widthScale;
+        float width = max(rawWidth, minWidth);
+        float energy = min(1.0, rawWidth / width);
+        float brightness = mix(seg.profile.z, seg.profile.w, along) * leader * energy;
+        float window = 1.0 - smoothstep(0.76, 1.0, d / support);
+
+        float x = d / width;
+        float core = x < 2.3 ? exp(-1.55 * x * x * sqrt(x)) * brightness * window : 0.0;
+        float s = d / (width * 2.15);
+        float sheath = exp(-s * s) * 0.26 * brightness * window;
+
+        maxCore = max(maxCore, core);
+        maxSheath = max(maxSheath, sheath);
+    }
+    return float2(maxCore, maxSheath);
 }
-fragment float4 lightningFragment(LightningVertex in [[stage_in]], constant Uniforms &u [[buffer(0)]], texture2d<float> clouds [[texture(3)]]) {
-    float opacity = u.rendering.z > 0.5 ? clouds.sample(artwork,in.point / float2(u.viewport.w,1)).a : 0;
-    return float4(lightningRadiance(in, u, 1, 3.5) * (1 - opacity * 0.65), 0);
+float lightningVisibility(float2 uv, constant Uniforms &u, texture2d<float> clouds, float baseAttenuation, float upperCloudAttenuation) {
+    // Upper thunderhead veils the bolt's emergence softly; below cloud base the return stroke stays uniformly bold.
+    float upperVeil = 1.0 - smoothstep(0.06, 0.34, uv.y);
+    float attenuation = baseAttenuation + upperCloudAttenuation * upperVeil;
+    if (u.rendering.z > 0.5) {
+        return 1.0 - clouds.sample(artwork, uv).a * attenuation;
+    }
+    float bank = (1.0 - smoothstep(0.55, 0.85, uv.y)) * u.clouds.x;
+    return 1.0 - bank * attenuation;
 }
-fragment float4 lightningEmissionFragment(LightningVertex in [[stage_in]], constant Uniforms &u [[buffer(0)]], texture2d<float> clouds [[texture(3)]]) {
-    float opacity = u.rendering.z > 0.5 ? clouds.sample(artwork,in.point / float2(u.viewport.w,1)).a : 0;
-    return float4(lightningRadiance(in, u, 2.4, 4.0) * (1 - opacity * 0.65), 0);
+fragment float4 lightningFragment(LightningVertex in [[stage_in]], constant Uniforms &u [[buffer(0)]],
+    const device LightningGPUSegment *segments [[buffer(1)]], const device ushort *indices [[buffer(2)]],
+    texture2d<float> clouds [[texture(3)]]) {
+    float2 field = lightningField(in.point, in.span, segments, indices, u, 1.0, 0.55 / u.viewport.y);
+    if (field.x <= 0.00001 && field.y <= 0.00001) return float4(0);
+    float2 uv = in.point / float2(u.viewport.w, 1);
+    float visibility = lightningVisibility(uv, u, clouds, 0.14, 0.42);
+    float3 color = float3(0.97, 0.985, 1.0) * field.x + float3(0.52, 0.60, 1.0) * field.y;
+    return float4(color * (u.lightning.z * visibility * 2.55), 0);
+}
+fragment float4 lightningEmissionFragment(LightningVertex in [[stage_in]], constant Uniforms &u [[buffer(0)]],
+    const device LightningGPUSegment *segments [[buffer(1)]], const device ushort *indices [[buffer(2)]],
+    texture2d<float> clouds [[texture(3)]]) {
+    float minWidth = min(0.0075, 0.75 * u.clock.w / u.viewport.y);
+    float2 field = lightningField(in.point, in.span, segments, indices, u, 1.45, minWidth);
+    if (field.x <= 0.00001 && field.y <= 0.00001) return float4(0);
+    float2 uv = in.point / float2(u.viewport.w, 1);
+    float visibility = lightningVisibility(uv, u, clouds, 0.08, 0.22);
+    float3 color = float3(0.90, 0.94, 1.0) * field.x + float3(0.38, 0.50, 1.0) * field.y;
+    return float4(color * (u.lightning.z * visibility * 4.4), 0);
 }
 
 struct ParticleVertex { float4 position [[position]]; float2 local; float alpha; float kind [[flat]]; float daylight; };

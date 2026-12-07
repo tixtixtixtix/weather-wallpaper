@@ -7,15 +7,18 @@ import WeatherCore
 struct WeatherMenuView: View {
     let model: AppModel
     var onOpenMainWindow: () -> Void = {}
+    var onCheckForUpdates: () -> Void = {}
     var usesStandaloneSurface: Bool = false
     var snapshotOverride: WeatherSnapshot? = nil
     var upcomingHoursOverride: [HourlyOutlook]? = nil
+    var pendingUpdateVersionOverride: String? = nil
 
     private let outerHeight: CGFloat = 78
     private let outerInset: CGFloat = 11
 
     private var activeSnapshot: WeatherSnapshot? { snapshotOverride ?? model.snapshot }
     private var activeUpcomingHours: [HourlyOutlook] { upcomingHoursOverride ?? model.upcomingHours }
+    private var activePendingUpdateVersion: String? { pendingUpdateVersionOverride ?? model.pendingBackgroundUpdateVersion }
 
     var body: some View {
         pillContent
@@ -48,6 +51,7 @@ struct WeatherMenuView: View {
 
     private func populatedPill(_ snapshot: WeatherSnapshot) -> some View {
         let hours = Array(activeUpcomingHours.prefix(5))
+        let pendingUpdateVersion = activePendingUpdateVersion
         return HStack(spacing: 0) {
             currentConditionsPill(snapshot)
                 .padding(.leading, outerInset)
@@ -60,11 +64,16 @@ struct WeatherMenuView: View {
                     }
                 }
                 .padding(.leading, 20)
-                .padding(.trailing, 24)
+                .padding(.trailing, pendingUpdateVersion == nil ? 24 : 16)
             } else {
                 unavailableHoursTrailing
                     .padding(.leading, 18)
-                    .padding(.trailing, 22)
+                    .padding(.trailing, pendingUpdateVersion == nil ? 22 : 14)
+            }
+
+            if let pendingUpdateVersion {
+                pendingUpdateButton(pendingUpdateVersion)
+                    .padding(.trailing, 14)
             }
         }
     }
@@ -147,7 +156,9 @@ struct WeatherMenuView: View {
     // MARK: - Empty / Loading / Error Pill
 
     private var emptyStatePill: some View {
-        HStack(spacing: 12) {
+        let pendingUpdateVersion = activePendingUpdateVersion
+        let hasPrimaryTrailingAction = model.city == nil || !model.isFetching
+        return HStack(spacing: 12) {
             Button(action: onOpenMainWindow) {
                 HStack(spacing: 8) {
                     if model.city != nil && model.isFetching {
@@ -172,22 +183,39 @@ struct WeatherMenuView: View {
             .help("Open Settings")
             .padding(.leading, outerInset)
             .padding(.vertical, outerInset)
-            .padding(.trailing, model.city != nil && model.isFetching ? outerInset : 0)
+            .padding(.trailing, !hasPrimaryTrailingAction && pendingUpdateVersion == nil ? outerInset : 0)
 
             if model.city == nil {
                 Button("Choose City…", action: onOpenMainWindow)
                     .font(.system(size: 12.5, weight: .semibold))
                     .modifier(CompactGlassCapsuleButtonModifier())
-                    .padding(.trailing, 16)
+                    .padding(.trailing, pendingUpdateVersion == nil ? 16 : 0)
                     .help("Open Weather Wallpaper to choose a city")
             } else if !model.isFetching {
                 Button("Retry", action: model.refresh)
                     .font(.system(size: 12.5, weight: .semibold))
                     .modifier(CompactGlassCapsuleButtonModifier())
-                    .padding(.trailing, 16)
+                    .padding(.trailing, pendingUpdateVersion == nil ? 16 : 0)
                     .help("Retry fetching weather")
             }
+
+            if let pendingUpdateVersion {
+                pendingUpdateButton(pendingUpdateVersion)
+                    .padding(.trailing, 16)
+            }
         }
+    }
+
+    private func pendingUpdateButton(_ version: String) -> some View {
+        Button(action: onCheckForUpdates) {
+            Label("v\(version)", systemImage: "arrow.down.circle.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
+        }
+        .modifier(CompactGlassCapsuleButtonModifier())
+        .disabled(model.updater.isUpdaterActive && !model.updater.canCheckForUpdates)
+        .help("Install Weather Wallpaper v\(version)…")
+        .accessibilityLabel("Install Update v\(version)")
     }
 
     private var emptyStateTitle: String {

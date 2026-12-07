@@ -534,6 +534,62 @@ final class WindowTests: XCTestCase {
         XCTAssertEqual(populatedDark.fittingSize.height, 78, accuracy: 2)
         XCTAssertFalse(model.isFetching)
         XCTAssertFalse(model.wallpaperActive)
+
+        // Visible gentle-reminder update pill keeps the 78pt capsule height and expands cleanly.
+        let populatedWithUpdate = NSHostingView(
+            rootView: WeatherMenuView(
+                model: model,
+                usesStandaloneSurface: true,
+                snapshotOverride: snapshot,
+                upcomingHoursOverride: hours,
+                pendingUpdateVersionOverride: "1.0.6"
+            )
+        )
+        populatedWithUpdate.layoutSubtreeIfNeeded()
+        XCTAssertEqual(populatedWithUpdate.fittingSize.height, 78, accuracy: 2)
+        XCTAssertGreaterThan(populatedWithUpdate.fittingSize.width, populatedLight.fittingSize.width)
+
+        let emptyWithUpdate = NSHostingView(
+            rootView: WeatherMenuView(
+                model: model,
+                usesStandaloneSurface: true,
+                pendingUpdateVersionOverride: "1.0.6"
+            )
+        )
+        emptyWithUpdate.layoutSubtreeIfNeeded()
+        XCTAssertEqual(emptyWithUpdate.fittingSize.height, 78, accuracy: 2)
+        XCTAssertGreaterThan(emptyWithUpdate.fittingSize.width, emptyHost.fittingSize.width)
+
+        // Status bar button presentation reflects pending background updates for both populated and empty states.
+        let idleStatus = WeatherMenuBarController.buildStatusButtonState(
+            snapshot: snapshot,
+            cityName: "London",
+            isStale: false,
+            pendingUpdateVersion: nil
+        )
+        XCTAssertNil(idleStatus.pendingUpdateVersion)
+        XCTAssertNil(idleStatus.toolTip)
+        XCTAssertFalse(idleStatus.accessibilityLabel.contains("update"))
+
+        let updateStatus = WeatherMenuBarController.buildStatusButtonState(
+            snapshot: snapshot,
+            cityName: "London",
+            isStale: false,
+            pendingUpdateVersion: "1.0.6"
+        )
+        XCTAssertEqual(updateStatus.pendingUpdateVersion, "1.0.6")
+        XCTAssertEqual(updateStatus.toolTip, "Update available: Weather Wallpaper v1.0.6")
+        XCTAssertTrue(updateStatus.accessibilityLabel.contains("update v1.0.6 available"))
+
+        let emptyUpdateStatus = WeatherMenuBarController.buildStatusButtonState(
+            snapshot: nil,
+            cityName: nil,
+            isStale: false,
+            pendingUpdateVersion: "1.0.6"
+        )
+        XCTAssertEqual(emptyUpdateStatus.pendingUpdateVersion, "1.0.6")
+        XCTAssertEqual(emptyUpdateStatus.toolTip, "Update available: Weather Wallpaper v1.0.6")
+        XCTAssertEqual(emptyUpdateStatus.accessibilityLabel, "Weather Wallpaper, update v1.0.6 available")
     }
 
     @MainActor
@@ -580,6 +636,13 @@ final class WindowTests: XCTestCase {
         XCTAssertEqual(checkedUpdates, 1)
         activeMenu.performActionForItem(at: 4)
         XCTAssertEqual(quitCalls, 1)
+
+        model.updater.setPendingBackgroundUpdateVersion("1.0.6")
+        let pendingUpdateMenu = controller.makeContextMenu(wallpaperActive: true, canResumeWallpaper: true)
+        XCTAssertEqual(pendingUpdateMenu.items[2].title, "Install Update (v1.0.6)…")
+        model.updater.setPendingBackgroundUpdateVersion(nil)
+        let clearedUpdateMenu = controller.makeContextMenu(wallpaperActive: true, canResumeWallpaper: true)
+        XCTAssertEqual(clearedUpdateMenu.items[2].title, "Check for Updates…")
     }
 
     @MainActor
