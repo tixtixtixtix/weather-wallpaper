@@ -24,6 +24,17 @@ enum TimeFormatPreference: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum MenuBarStylePreference: String, Codable, CaseIterable, Identifiable {
+    case capsule, popover
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .capsule: "Capsule"
+        case .popover: "Popover"
+        }
+    }
+}
+
 struct NotchHazeConfiguration: Codable, Equatable {
     var enabled = true
     var layout = NotchHazeLayout.expanded
@@ -88,6 +99,7 @@ struct Preferences: Codable {
     // Missing on older preferences; follow the system time format.
     var timeFormat: TimeFormatPreference?
     // Optional menu-bar and Dock behavior preferences; nil keeps defaults.
+    var menuBarStyle: MenuBarStylePreference?
     var openOnHover: Bool?
     var hoverOpenDelay: Double?
     var showInDock: Bool?
@@ -99,6 +111,7 @@ struct Preferences: Codable {
     var automaticUpdateChecks: Bool?
     var includePrereleaseUpdates: Bool?
 
+    var resolvedMenuBarStyle: MenuBarStylePreference { menuBarStyle ?? .capsule }
     var resolvedOpenOnHover: Bool { openOnHover ?? false }
     var resolvedHoverOpenDelay: Double { HoverOpenDelay.clamped(hoverOpenDelay ?? HoverOpenDelay.defaultDelay) }
     var resolvedShowInDock: Bool { showInDock ?? false }

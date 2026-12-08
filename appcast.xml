@@ -9,6 +9,18 @@ IMPORTANT: This file was signed by Sparkle EdDSA. Any modifications require re-s
     <description>Signed software updates for Weather Wallpaper.</description>
     <language>en</language>
     <item>
+      <title>Version 1.0.7</title>
+      <pubDate>Tue, 08 Dec 2026 16:02:16 +0000</pubDate>
+      <sparkle:version>8</sparkle:version>
+      <sparkle:shortVersionString>1.0.7</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description sparkle:format="markdown">- Redesigned the menu bar weather preview with native macOS active Liquid Glass supporting both compact horizontal **Capsule** (default) and Control Center-style **Popover** styles selectable in **Settings → General**, with smoother top-center grow/fade transitions and vertical spacing
+- Restored a native macOS right-click `NSMenu` for the status bar item with standard shortcuts (`Open Weather Wallpaper ⌘0`, `Settings… ⌘,`, wallpaper toggle, `Check for Updates…` / `Install Update…`, and `Quit Weather Wallpaper ⌘Q`)
+- Made the menu bar status item dynamically adapt its width to the current weather condition, temperature, and status badges while keeping that exact width across a smooth crossfade to an upward chevron when opened</description>
+      <sparkle:fullReleaseNotesLink>https://github.com/tixtixtixtix/weather-wallpaper/releases/tag/v1.0.7</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.0.7/WeatherWallpaper-1.0.7.zip" length="12490799" type="application/octet-stream" sparkle:edSignature="Ca6QK4o9oIZggSYuHepIkLLwiiQxZ19kJbublJjqsau310XJaK1Ki6r54MBn/6hB4687dgX/Mab4dtMJgfYhCQ==" />
+    </item>
+    <item>
       <title>Version 1.0.6</title>
       <pubDate>Mon, 07 Dec 2026 14:27:59 +0000</pubDate>
       <sparkle:version>7</sparkle:version>
@@ -18,7 +30,7 @@ IMPORTANT: This file was signed by Sparkle EdDSA. Any modifications require re-s
 - Added gentle background update indicators in the menu bar status item, weather popover capsule, and main window toolbar when a scheduled Sparkle update is ready, and refined scheduled update presentation across Dock and menu-bar modes
 - Added unit and GPU rendering tests verifying organic lightning geometry, zero-overlap joint uniformity, trunk width, and pending background update UI indicators</description>
       <sparkle:fullReleaseNotesLink>https://github.com/tixtixtixtix/weather-wallpaper/releases/tag/v1.0.6</sparkle:fullReleaseNotesLink>
-      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.0.6/WeatherWallpaper-1.0.6.zip" length="12410888" type="application/octet-stream" sparkle:edSignature="odMb7qC97nqkB9a82RluO7VwQDaLYK32S0cPXlIx+Pc9i6I059EHTe/MCFqSLvaYASnhKV/4snF8aD5tMpgGBQ==" />
+      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.0.6/WeatherWallpaper-1.0.6.zip" length="12410888" type="application/octet-stream" sparkle:edSignature="odMb7qC97nqkB9a82RluO7VwQDaLYK32S0cPXlIx+Pc9i6I059EHTe/MCFqSLvaYASnhKV/4snF8aD5tMpgGBQ=="></enclosure>
     </item>
     <item>
       <title>Version 1.0.5</title>
@@ -59,6 +71,6 @@ IMPORTANT: This file was signed by Sparkle EdDSA. Any modifications require re-s
   </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: 9A4D8ntr5M9zYFBoSs3O6SChn6DyokDs2IYNkMcEm7+jk48/2ucy6jDCtVL7hmRJAiFJwq0G1qJbNVOLeTgGDw==
-length: 5943
+edSignature: U0/tdJf3ZSv0VTrQEPZ3/BuOJ//B5xxJg7ha0mZDvc62v9vKJzc+6DEOQoqHBP4jK9S+Gk8a14WjXKG6P5WqDA==
+length: 7487
 -->

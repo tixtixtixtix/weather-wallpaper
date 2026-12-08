@@ -286,10 +286,25 @@ private struct GeneralSettingsPane: View {
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
+            LabeledContent {
+                Picker("Menu bar style", selection: Binding(
+                    get: { model.menuBarStyle },
+                    set: model.setMenuBarStyle
+                )) {
+                    ForEach(MenuBarStylePreference.allCases) { Text($0.title).tag($0) }
+                }
+                .labelsHidden()
+                .nativeLiquidGlassTabs()
+                .fixedSize()
+            } label: {
+                SettingsRowLabel(title: "Menu bar style", systemImage: "menubar.rectangle")
+            }
+            .help("Choose between the compact horizontal capsule or the Control Center-style popover for the menu bar quick peek.")
+
             Toggle(isOn: Binding(get: { model.openOnHover }, set: model.setOpenOnHover)) {
                 SettingsRowLabel(title: "Open on Hover", systemImage: "cursorarrow.motionlines")
             }
-            .help("Open the menu-bar weather capsule when moving the pointer over the weather item.")
+            .help("Open the menu-bar weather preview when moving the pointer over the weather item.")
 
             if model.openOnHover {
                 LabeledContent {

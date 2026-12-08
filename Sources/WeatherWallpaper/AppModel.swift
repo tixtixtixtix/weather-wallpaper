@@ -34,6 +34,7 @@ final class AppModel {
     private(set) var widgetRainAreas: [WidgetRainArea]
     private(set) var notchHaze: NotchHazeConfiguration
     private(set) var timeFormat: TimeFormatPreference
+    private(set) var menuBarStyle: MenuBarStylePreference
     private(set) var openOnHover: Bool
     private(set) var hoverOpenDelay: Double
     private(set) var showInDock: Bool
@@ -106,6 +107,14 @@ final class AppModel {
         onMenuBarStateChanged?()
     }
 
+    func setMenuBarStyle(_ style: MenuBarStylePreference) {
+        guard menuBarStyle != style else { return }
+        menuBarStyle = style
+        preferences.menuBarStyle = style
+        saveImmediately()
+        onMenuBarStateChanged?()
+    }
+
     func setNotchHaze(_ configuration: NotchHazeConfiguration) {
         let sanitized = configuration.sanitized
         guard notchHaze != sanitized else { return }
@@ -165,6 +174,7 @@ final class AppModel {
         widgetRainAreas = saved.resolvedWidgetRainAreas
         notchHaze = (saved.notchHaze ?? NotchHazeConfiguration()).sanitized
         timeFormat = saved.timeFormat ?? .system
+        menuBarStyle = saved.resolvedMenuBarStyle
         openOnHover = saved.resolvedOpenOnHover
         hoverOpenDelay = saved.resolvedHoverOpenDelay
         showInDock = saved.resolvedShowInDock

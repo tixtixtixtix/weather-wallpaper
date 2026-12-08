@@ -94,7 +94,7 @@ final class WindowTests: XCTestCase {
 
         let rowSymbols = [
             "arrow.up.forward.app", "exclamationmark.triangle", "xmark.octagon",
-            "cursorarrow.motionlines", "timer", "dock.rectangle", "clock",
+            "menubar.rectangle", "cursorarrow.motionlines", "timer", "dock.rectangle", "clock",
             "square.stack", "display", "display.2", "desktopcomputer",
             "mappin.and.ellipse", "globe", "cloud.sun", "thermometer.medium",
             "clock.arrow.circlepath", "cloud.fill", "moonphase.waxing.gibbous",
@@ -246,15 +246,19 @@ final class WindowTests: XCTestCase {
 
     func testMenuBarAndDockPreferencesPersistCompatibly() throws {
         let decodedDefault = try JSONDecoder().decode(Preferences.self, from: JSONEncoder().encode(Preferences()))
+        XCTAssertNil(decodedDefault.menuBarStyle)
+        XCTAssertEqual(decodedDefault.resolvedMenuBarStyle, .capsule)
         XCTAssertFalse(decodedDefault.resolvedOpenOnHover)
         XCTAssertEqual(decodedDefault.resolvedHoverOpenDelay, 0.0)
         XCTAssertFalse(decodedDefault.resolvedShowInDock)
 
         var custom = Preferences()
+        custom.menuBarStyle = .popover
         custom.openOnHover = true
         custom.hoverOpenDelay = 0.35
         custom.showInDock = true
         let roundTrip = try JSONDecoder().decode(Preferences.self, from: JSONEncoder().encode(custom))
+        XCTAssertEqual(roundTrip.resolvedMenuBarStyle, .popover)
         XCTAssertTrue(roundTrip.resolvedOpenOnHover)
         XCTAssertEqual(roundTrip.resolvedHoverOpenDelay, 0.35, accuracy: 0.0001)
         XCTAssertTrue(roundTrip.resolvedShowInDock)
@@ -473,11 +477,15 @@ final class WindowTests: XCTestCase {
     func testWeatherPopoverUsesNativeCompactLayoutWithoutStartingWork() async {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let model = AppModel()
-        let emptyHost = NSHostingView(rootView: WeatherMenuView(model: model, usesStandaloneSurface: true))
+        XCTAssertEqual(model.menuBarStyle, .capsule)
+
+        let emptyHost = NSHostingView(
+            rootView: WeatherMenuView(model: model, usesStandaloneSurface: true, styleOverride: .capsule)
+        )
         emptyHost.layoutSubtreeIfNeeded()
-        XCTAssertEqual(emptyHost.fittingSize.height, 78, accuracy: 2)
+        XCTAssertEqual(emptyHost.fittingSize.height, WeatherMenuView.capsuleHeight, accuracy: 2)
         XCTAssertGreaterThan(emptyHost.fittingSize.width, 180)
-        XCTAssertLessThan(emptyHost.fittingSize.width, 420)
+        XCTAssertLessThan(emptyHost.fittingSize.width, 460)
 
         let base = Date(timeIntervalSince1970: 1_800_000_000)
         let hours: [HourlyOutlook] = (1...6).map { offset in
@@ -513,63 +521,123 @@ final class WindowTests: XCTestCase {
             rootView: WeatherMenuView(
                 model: model,
                 usesStandaloneSurface: true,
+                styleOverride: .capsule,
                 snapshotOverride: snapshot,
                 upcomingHoursOverride: hours
             ).preferredColorScheme(.light)
         )
         populatedLight.layoutSubtreeIfNeeded()
-        XCTAssertEqual(populatedLight.fittingSize.height, 78, accuracy: 2)
-        XCTAssertGreaterThan(populatedLight.fittingSize.width, 420)
-        XCTAssertLessThan(populatedLight.fittingSize.width, 600)
+        XCTAssertEqual(populatedLight.fittingSize.height, WeatherMenuView.capsuleHeight, accuracy: 2)
+        XCTAssertGreaterThan(populatedLight.fittingSize.width, 380)
+        XCTAssertLessThan(populatedLight.fittingSize.width, 620)
 
         let populatedDark = NSHostingView(
             rootView: WeatherMenuView(
                 model: model,
                 usesStandaloneSurface: true,
+                styleOverride: .capsule,
                 snapshotOverride: snapshot,
                 upcomingHoursOverride: hours
             ).preferredColorScheme(.dark)
         )
         populatedDark.layoutSubtreeIfNeeded()
-        XCTAssertEqual(populatedDark.fittingSize.height, 78, accuracy: 2)
+        XCTAssertEqual(populatedDark.fittingSize.height, WeatherMenuView.capsuleHeight, accuracy: 2)
         XCTAssertFalse(model.isFetching)
         XCTAssertFalse(model.wallpaperActive)
 
-        // Visible gentle-reminder update pill keeps the 78pt capsule height and expands cleanly.
+        // Visible gentle-reminder update pill keeps the capsule height and expands cleanly.
         let populatedWithUpdate = NSHostingView(
             rootView: WeatherMenuView(
                 model: model,
                 usesStandaloneSurface: true,
+                styleOverride: .capsule,
                 snapshotOverride: snapshot,
                 upcomingHoursOverride: hours,
                 pendingUpdateVersionOverride: "1.0.6"
             )
         )
         populatedWithUpdate.layoutSubtreeIfNeeded()
-        XCTAssertEqual(populatedWithUpdate.fittingSize.height, 78, accuracy: 2)
+        XCTAssertEqual(populatedWithUpdate.fittingSize.height, WeatherMenuView.capsuleHeight, accuracy: 2)
         XCTAssertGreaterThan(populatedWithUpdate.fittingSize.width, populatedLight.fittingSize.width)
 
         let emptyWithUpdate = NSHostingView(
             rootView: WeatherMenuView(
                 model: model,
                 usesStandaloneSurface: true,
+                styleOverride: .capsule,
                 pendingUpdateVersionOverride: "1.0.6"
             )
         )
         emptyWithUpdate.layoutSubtreeIfNeeded()
-        XCTAssertEqual(emptyWithUpdate.fittingSize.height, 78, accuracy: 2)
+        XCTAssertEqual(emptyWithUpdate.fittingSize.height, WeatherMenuView.capsuleHeight, accuracy: 2)
         XCTAssertGreaterThan(emptyWithUpdate.fittingSize.width, emptyHost.fittingSize.width)
 
-        // Status bar button presentation reflects pending background updates for both populated and empty states.
+        // Popover card layout hosts cleanly at 300pt width and expands vertically for update rows.
+        let popoverPopulated = NSHostingView(
+            rootView: WeatherMenuView(
+                model: model,
+                usesStandaloneSurface: true,
+                styleOverride: .popover,
+                snapshotOverride: snapshot,
+                upcomingHoursOverride: hours
+            )
+        )
+        popoverPopulated.layoutSubtreeIfNeeded()
+        XCTAssertEqual(popoverPopulated.fittingSize.width, WeatherMenuView.popoverWidth, accuracy: 2)
+        XCTAssertGreaterThan(popoverPopulated.fittingSize.height, 170)
+
+        let popoverWithUpdate = NSHostingView(
+            rootView: WeatherMenuView(
+                model: model,
+                usesStandaloneSurface: true,
+                styleOverride: .popover,
+                snapshotOverride: snapshot,
+                upcomingHoursOverride: hours,
+                pendingUpdateVersionOverride: "1.0.6"
+            )
+        )
+        popoverWithUpdate.layoutSubtreeIfNeeded()
+        XCTAssertEqual(popoverWithUpdate.fittingSize.width, WeatherMenuView.popoverWidth, accuracy: 2)
+        XCTAssertGreaterThan(popoverWithUpdate.fittingSize.height, popoverPopulated.fittingSize.height)
+
+        let popoverEmpty = NSHostingView(
+            rootView: WeatherMenuView(
+                model: model,
+                usesStandaloneSurface: true,
+                styleOverride: .popover
+            )
+        )
+        popoverEmpty.layoutSubtreeIfNeeded()
+        XCTAssertEqual(popoverEmpty.fittingSize.width, WeatherMenuView.popoverWidth, accuracy: 2)
+        XCTAssertGreaterThan(popoverEmpty.fittingSize.height, 120)
+
+        // Status bar button presentation reflects pending updates and expanded upward-arrow quick peek.
         let idleStatus = WeatherMenuBarController.buildStatusButtonState(
             snapshot: snapshot,
             cityName: "London",
             isStale: false,
             pendingUpdateVersion: nil
         )
+        XCTAssertFalse(idleStatus.isExpanded)
+        XCTAssertEqual(idleStatus.symbolName, "cloud.sun.fill")
+        XCTAssertNotNil(idleStatus.tempText)
         XCTAssertNil(idleStatus.pendingUpdateVersion)
         XCTAssertNil(idleStatus.toolTip)
         XCTAssertFalse(idleStatus.accessibilityLabel.contains("update"))
+
+        let expandedStatus = WeatherMenuBarController.buildStatusButtonState(
+            snapshot: snapshot,
+            cityName: "London",
+            isStale: false,
+            pendingUpdateVersion: "1.0.6",
+            isExpanded: true
+        )
+        XCTAssertTrue(expandedStatus.isExpanded)
+        XCTAssertEqual(expandedStatus.symbolName, "chevron.up")
+        XCTAssertNil(expandedStatus.tempText)
+        XCTAssertNil(expandedStatus.pendingUpdateVersion)
+        XCTAssertEqual(expandedStatus.toolTip, "Hide Weather")
+        XCTAssertEqual(expandedStatus.accessibilityLabel, "Hide Weather Preview")
 
         let updateStatus = WeatherMenuBarController.buildStatusButtonState(
             snapshot: snapshot,
@@ -596,87 +664,67 @@ final class WindowTests: XCTestCase {
     func testMenuBarRightClickMenuOffersSettingsWallpaperToggleUpdatesAndQuit() {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let model = AppModel()
+        var openedMain = 0
         var openedSettings = 0
         var checkedUpdates = 0
         var quitCalls = 0
         let controller = WeatherMenuBarController(
             model: model,
             openSettings: { openedSettings += 1 },
-            openMainWindow: {},
+            openMainWindow: { openedMain += 1 },
             checkForUpdates: { checkedUpdates += 1 },
             quit: { quitCalls += 1 }
         )
 
         let activeMenu = controller.makeContextMenu(wallpaperActive: true, canResumeWallpaper: true)
-        XCTAssertEqual(activeMenu.items.count, 5)
-        XCTAssertEqual(activeMenu.items[0].title, "Open Settings")
-        XCTAssertEqual(activeMenu.items[1].title, "Remove Wallpaper")
-        XCTAssertTrue(activeMenu.items[1].isEnabled)
-        XCTAssertEqual(activeMenu.items[2].title, "Check for Updates…")
-        XCTAssertTrue(activeMenu.items[2].isEnabled)
-        XCTAssertTrue(activeMenu.items[3].isSeparatorItem)
-        XCTAssertEqual(activeMenu.items[4].title, "Quit App")
-        XCTAssertNil(activeMenu.items[0].image)
-        XCTAssertNil(activeMenu.items[1].image)
-        XCTAssertNil(activeMenu.items[2].image)
-        XCTAssertNil(activeMenu.items[4].image)
+        XCTAssertEqual(activeMenu.items.count, 7)
+        XCTAssertEqual(activeMenu.items[0].title, "Open Weather Wallpaper")
+        XCTAssertEqual(activeMenu.items[0].keyEquivalent, "0")
+        XCTAssertEqual(activeMenu.items[0].keyEquivalentModifierMask, [.command])
+        XCTAssertEqual(activeMenu.items[1].title, "Settings…")
+        XCTAssertEqual(activeMenu.items[1].keyEquivalent, ",")
+        XCTAssertEqual(activeMenu.items[1].keyEquivalentModifierMask, [.command])
+        XCTAssertTrue(activeMenu.items[2].isSeparatorItem)
+        XCTAssertEqual(activeMenu.items[3].title, "Remove Wallpaper")
+        XCTAssertTrue(activeMenu.items[3].isEnabled)
+        XCTAssertEqual(activeMenu.items[4].title, "Check for Updates…")
+        XCTAssertTrue(activeMenu.items[4].isEnabled)
+        XCTAssertTrue(activeMenu.items[5].isSeparatorItem)
+        XCTAssertEqual(activeMenu.items[6].title, "Quit Weather Wallpaper")
+        XCTAssertEqual(activeMenu.items[6].keyEquivalent, "q")
+        XCTAssertEqual(activeMenu.items[6].keyEquivalentModifierMask, [.command])
+        for index in [0, 1, 3, 4, 6] {
+            XCTAssertNil(activeMenu.items[index].image)
+        }
 
         let inactiveEnabledMenu = controller.makeContextMenu(wallpaperActive: false, canResumeWallpaper: true)
-        XCTAssertEqual(inactiveEnabledMenu.items[1].title, "Resume Wallpaper")
-        XCTAssertTrue(inactiveEnabledMenu.items[1].isEnabled)
-        XCTAssertNil(inactiveEnabledMenu.items[1].image)
+        XCTAssertEqual(inactiveEnabledMenu.items[3].title, "Resume Wallpaper")
+        XCTAssertTrue(inactiveEnabledMenu.items[3].isEnabled)
+        XCTAssertNil(inactiveEnabledMenu.items[3].image)
 
         let inactiveDisabledMenu = controller.makeContextMenu(wallpaperActive: false, canResumeWallpaper: false)
-        XCTAssertEqual(inactiveDisabledMenu.items[1].title, "Resume Wallpaper")
-        XCTAssertFalse(inactiveDisabledMenu.items[1].isEnabled)
+        XCTAssertEqual(inactiveDisabledMenu.items[3].title, "Resume Wallpaper")
+        XCTAssertFalse(inactiveDisabledMenu.items[3].isEnabled)
 
         activeMenu.performActionForItem(at: 0)
+        XCTAssertEqual(openedMain, 1)
+        activeMenu.performActionForItem(at: 1)
         XCTAssertEqual(openedSettings, 1)
-        activeMenu.performActionForItem(at: 2)
-        XCTAssertEqual(checkedUpdates, 1)
         activeMenu.performActionForItem(at: 4)
+        XCTAssertEqual(checkedUpdates, 1)
+        activeMenu.performActionForItem(at: 6)
         XCTAssertEqual(quitCalls, 1)
 
         model.updater.setPendingBackgroundUpdateVersion("1.0.6")
         let pendingUpdateMenu = controller.makeContextMenu(wallpaperActive: true, canResumeWallpaper: true)
-        XCTAssertEqual(pendingUpdateMenu.items[2].title, "Install Update (v1.0.6)…")
+        XCTAssertEqual(pendingUpdateMenu.items[4].title, "Install Update (v1.0.6)…")
         model.updater.setPendingBackgroundUpdateVersion(nil)
         let clearedUpdateMenu = controller.makeContextMenu(wallpaperActive: true, canResumeWallpaper: true)
-        XCTAssertEqual(clearedUpdateMenu.items[2].title, "Check for Updates…")
+        XCTAssertEqual(clearedUpdateMenu.items[4].title, "Check for Updates…")
     }
 
     @MainActor
-    func testMenuBarRightClickPopupHostsCompactlyWithoutStartingWork() {
-        NSApplication.shared.setActivationPolicy(.prohibited)
-        let model = AppModel()
-        let lightHost = NSHostingView(
-            rootView: WeatherContextMenuView(
-                model: model,
-                onOpenSettings: {},
-                onToggleWallpaper: {},
-                onQuitApp: {}
-            ).preferredColorScheme(.light)
-        )
-        lightHost.layoutSubtreeIfNeeded()
-        XCTAssertGreaterThanOrEqual(lightHost.fittingSize.width, 164)
-        XCTAssertLessThan(lightHost.fittingSize.width, 260)
-        XCTAssertGreaterThan(lightHost.fittingSize.height, 90)
-        XCTAssertLessThan(lightHost.fittingSize.height, 160)
-
-        let darkHost = NSHostingView(
-            rootView: WeatherContextMenuView(
-                model: model,
-                onOpenSettings: {},
-                onToggleWallpaper: {},
-                onQuitApp: {}
-            ).preferredColorScheme(.dark)
-        )
-        darkHost.layoutSubtreeIfNeeded()
-        XCTAssertEqual(darkHost.fittingSize.width, lightHost.fittingSize.width, accuracy: 2)
-        XCTAssertEqual(darkHost.fittingSize.height, lightHost.fittingSize.height, accuracy: 2)
-        XCTAssertFalse(model.isFetching)
-        XCTAssertFalse(model.wallpaperActive)
-
+    func testMenuBarStatusButtonClickClassification() {
         XCTAssertEqual(
             WeatherMenuBarController.classifyStatusButtonClick(type: .rightMouseDown, modifierFlags: []),
             .secondary
@@ -686,6 +734,14 @@ final class WindowTests: XCTestCase {
             .ignore
         )
         XCTAssertEqual(
+            WeatherMenuBarController.classifyStatusButtonClick(type: .leftMouseDown, modifierFlags: []),
+            .primary
+        )
+        XCTAssertEqual(
+            WeatherMenuBarController.classifyStatusButtonClick(type: .leftMouseDown, modifierFlags: [.control]),
+            .secondary
+        )
+        XCTAssertEqual(
             WeatherMenuBarController.classifyStatusButtonClick(type: .leftMouseUp, modifierFlags: []),
             .primary
         )
@@ -693,6 +749,88 @@ final class WindowTests: XCTestCase {
             WeatherMenuBarController.classifyStatusButtonClick(type: .leftMouseUp, modifierFlags: [.control]),
             .secondary
         )
+    }
+
+    @MainActor
+    func testMenuBarStatusItemWidthAdaptsAndCrossfadePreservesStatusButtonGeometry() throws {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+
+        let iconOnlyWidth = WeatherMenuBarController.statusItemWidth(
+            symbolName: "cloud.sun",
+            tempText: nil,
+            isStale: false,
+            hasPendingUpdate: false
+        )
+        let sunnySingleDigitWidth = WeatherMenuBarController.statusItemWidth(
+            symbolName: "sun.max.fill",
+            tempText: "9°",
+            isStale: false,
+            hasPendingUpdate: false
+        )
+        let partlyCloudyTwoDigitWidth = WeatherMenuBarController.statusItemWidth(
+            symbolName: "cloud.sun.fill",
+            tempText: "22°",
+            isStale: false,
+            hasPendingUpdate: false
+        )
+        let negativeWithBadgesWidth = WeatherMenuBarController.statusItemWidth(
+            symbolName: "cloud.sun.fill",
+            tempText: "-12°",
+            isStale: true,
+            hasPendingUpdate: true
+        )
+
+        XCTAssertGreaterThan(sunnySingleDigitWidth, iconOnlyWidth)
+        XCTAssertGreaterThan(partlyCloudyTwoDigitWidth, sunnySingleDigitWidth)
+        XCTAssertGreaterThan(negativeWithBadgesWidth, partlyCloudyTwoDigitWidth)
+
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        defer { NSStatusBar.system.removeStatusItem(item) }
+        let button = try XCTUnwrap(item.button)
+        button.image = nil
+        button.title = ""
+
+        let content = StatusBarCrossfadeView(frame: button.bounds)
+        content.autoresizingMask = [.width, .height]
+        button.addSubview(content)
+
+        let width1 = content.updateWeather(
+            symbolName: "sun.max.fill",
+            tempText: "9°",
+            isStale: false,
+            hasPendingUpdate: false
+        )
+        XCTAssertEqual(width1, sunnySingleDigitWidth, accuracy: 0.5)
+        item.length = width1
+        button.layoutSubtreeIfNeeded()
+        XCTAssertEqual(button.frame.width, width1, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(button.frame.height, 20)
+        XCTAssertEqual(content.weatherAlpha, 1, accuracy: 0.001)
+        XCTAssertEqual(content.chevronAlpha, 0, accuracy: 0.001)
+
+        // Expanding crossfades to the chevron while preserving the exact weather width.
+        content.setExpanded(true, animated: false)
+        XCTAssertEqual(content.weatherAlpha, 0, accuracy: 0.001)
+        XCTAssertEqual(content.chevronAlpha, 1, accuracy: 0.001)
+        XCTAssertEqual(button.frame.width, width1, accuracy: 0.5)
+
+        // Collapsing and updating to a wider weather condition adapts the status item width.
+        content.setExpanded(false, animated: false)
+        XCTAssertEqual(content.weatherAlpha, 1, accuracy: 0.001)
+        XCTAssertEqual(content.chevronAlpha, 0, accuracy: 0.001)
+
+        let width2 = content.updateWeather(
+            symbolName: "cloud.sun.fill",
+            tempText: "22°",
+            isStale: false,
+            hasPendingUpdate: false
+        )
+        XCTAssertEqual(width2, partlyCloudyTwoDigitWidth, accuracy: 0.5)
+        XCTAssertGreaterThan(width2, width1)
+        item.length = width2
+        button.layoutSubtreeIfNeeded()
+        XCTAssertEqual(button.frame.width, width2, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(button.frame.height, 20)
     }
 
     @MainActor
@@ -706,7 +844,7 @@ final class WindowTests: XCTestCase {
             screenVisibleFrame: visible
         )
         XCTAssertEqual(centered.x, 454)
-        XCTAssertEqual(centered.y, 795)
+        XCTAssertEqual(centered.y, 776)
 
         let rightEdge = WeatherMenuBarController.panelOrigin(
             anchorRect: NSRect(x: 1360, y: 875, width: 48, height: 25),
@@ -714,7 +852,7 @@ final class WindowTests: XCTestCase {
             screenVisibleFrame: visible
         )
         XCTAssertEqual(rightEdge.x, 890)
-        XCTAssertEqual(rightEdge.y, 795)
+        XCTAssertEqual(rightEdge.y, 776)
 
         let leftEdge = WeatherMenuBarController.panelOrigin(
             anchorRect: NSRect(x: 20, y: 875, width: 48, height: 25),
@@ -722,7 +860,7 @@ final class WindowTests: XCTestCase {
             screenVisibleFrame: visible
         )
         XCTAssertEqual(leftEdge.x, 10)
-        XCTAssertEqual(leftEdge.y, 795)
+        XCTAssertEqual(leftEdge.y, 776)
     }
 
     func testNarrowTemperatureFormattingOmitsUnitLetter() {
