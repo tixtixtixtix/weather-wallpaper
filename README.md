@@ -11,7 +11,7 @@ A native macOS live-wallpaper app with persistent menu-bar weather, powered by S
 ## Highlights
 
 - **Real-time Metal atmosphere:** Shared 128³ volumetric 3D cloud field, distant cirrus, ten WMO-inspired preview cloud families, convective towers (*Towering Cumulus* and *Developing Thunderstorm*), golden/blue-hour lighting, snow, sleet, and fog.
-- **Solar optics, lightning & astronomy:** Rotating six-point sun diffraction spikes with MPS Gaussian bloom, 32-segment branching fractal lightning, topocentric 2048×1024 NASA/LROC moon across all eight phases, tinted stars, and shooting stars.
+- **Solar optics, lightning & astronomy:** Rotating six-point sun diffraction spikes with MPS Gaussian bloom, three-tier branching stepped-leader fractal lightning (128-segment trunk, up to 640 segments with tiled GPU rendering), topocentric 2048×1024 NASA/LROC moon across all eight phases, tinted stars, and shooting stars.
 - **Layered rain & widget collisions:** Up to 5,200 multi-depth raindrops and up to 24 configurable rounded widget areas where drops splash off widget tops.
 - **Moonlit notch haze:** Subtle nighttime atmospheric mist near the display notch (*Compact* or *Expanded* layout, adjustable intensity, desktop-only).
 - **Persistent menu-bar weather:** Live icon and temperature in the menu bar with a native popover (click or optional hover-to-open) showing current conditions, wind, rainfall rate, six-hour forecast, 12/24-hour time, city switcher, and wallpaper controls. Closing the main window (`⌘W`) hides the Dock icon (configurable via *Show in Dock*) and keeps the app running in the menu bar; `⌘Q` quits and reveals your original desktop.
@@ -72,7 +72,7 @@ swift Scripts/GenerateClouds.swift
 swift Scripts/GenerateIcon.swift
 ```
 
-Additional opt-in GPU diagnostic flags (such as `WEATHER_WALLPAPER_GPU_TIMING=1`, `WEATHER_WALLPAPER_RAIN_REVIEW`, `WEATHER_WALLPAPER_MOONLIT_HAZE_REVIEW`, `WEATHER_WALLPAPER_CLOUD_HISTORY_REVIEW=1`, and `WEATHER_WALLPAPER_LEGACY_SKY=1`) are defined in `Tests/WeatherWallpaperTests/RenderingTests.swift`.
+Additional opt-in GPU diagnostic flags (such as `WEATHER_WALLPAPER_GPU_TIMING=1`, `WEATHER_WALLPAPER_LIGHTNING_REVIEW`, `WEATHER_WALLPAPER_RAIN_REVIEW`, `WEATHER_WALLPAPER_MOONLIT_HAZE_REVIEW`, `WEATHER_WALLPAPER_CLOUD_HISTORY_REVIEW=1`, and `WEATHER_WALLPAPER_LEGACY_SKY=1`) are defined in `Tests/WeatherWallpaperTests/RenderingTests.swift`.
 
 ---
 
