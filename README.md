@@ -2,6 +2,9 @@
 
 A native macOS live-wallpaper app with persistent menu-bar weather, powered by SwiftUI, AppKit, Metal, Metal Performance Shaders, Open-Meteo, and Sparkle. Zero video loops, analytics, or location tracking.
 
+> [!NOTE]
+> **AI Disclosure:** This project is built with AI assistance. Code, shaders, and documentation are developed using AI tools under human direction and testing.
+
 <p align="center">
   <a href="bento/weather-wallpaper-bento-16x10.png">
     <img src="bento/weather-wallpaper-bento-1600x1000.png" alt="Weather Wallpaper 16:10 feature overview" width="100%">
