@@ -9,6 +9,18 @@ IMPORTANT: This file was signed by Sparkle EdDSA. Any modifications require re-s
     <description>Signed software updates for Weather Wallpaper.</description>
     <language>en</language>
     <item>
+      <title>Version 1.0.8</title>
+      <pubDate>Sat, 12 Dec 2026 18:35:15 +0000</pubDate>
+      <sparkle:version>9</sparkle:version>
+      <sparkle:shortVersionString>1.0.8</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description sparkle:format="markdown">- Fixed high idle CPU usage (60–70% CPU, ~289 wakeups/s) caused by an AppKit `NSStatusItem` replicant redraw loop when hosting a layer-backed `NSTextField` inside `NSStatusBarButton`, replacing it with a resolution-independent composite template `NSImage`
+- Guarded `StatusBarCrossfadeView` layout frame updates and deduplicated unchanged weather status bar updates to eliminate redundant layout work
+- Added regression tests verifying the status bar view hierarchy contains no `NSTextField` subviews and stays idempotent across repeated updates</description>
+      <sparkle:fullReleaseNotesLink>https://github.com/tixtixtixtix/weather-wallpaper/releases/tag/v1.0.8</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.0.8/WeatherWallpaper-1.0.8.zip" length="12497153" type="application/octet-stream" sparkle:edSignature="9KgMTG+hnjrS6m0KSPi5WmnrswNoU92ufrJwCIYdr5L/sy/zDqPLiF7klsLtJc8weE+KGuczc+fPBep1F8JLDA==" />
+    </item>
+    <item>
       <title>Version 1.0.7</title>
       <pubDate>Tue, 08 Dec 2026 16:02:16 +0000</pubDate>
       <sparkle:version>8</sparkle:version>
@@ -18,7 +30,7 @@ IMPORTANT: This file was signed by Sparkle EdDSA. Any modifications require re-s
 - Restored a native macOS right-click `NSMenu` for the status bar item with standard shortcuts (`Open Weather Wallpaper ⌘0`, `Settings… ⌘,`, wallpaper toggle, `Check for Updates…` / `Install Update…`, and `Quit Weather Wallpaper ⌘Q`)
 - Made the menu bar status item dynamically adapt its width to the current weather condition, temperature, and status badges while keeping that exact width across a smooth crossfade to an upward chevron when opened</description>
       <sparkle:fullReleaseNotesLink>https://github.com/tixtixtixtix/weather-wallpaper/releases/tag/v1.0.7</sparkle:fullReleaseNotesLink>
-      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.0.7/WeatherWallpaper-1.0.7.zip" length="12490799" type="application/octet-stream" sparkle:edSignature="Ca6QK4o9oIZggSYuHepIkLLwiiQxZ19kJbublJjqsau310XJaK1Ki6r54MBn/6hB4687dgX/Mab4dtMJgfYhCQ==" />
+      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.0.7/WeatherWallpaper-1.0.7.zip" length="12490799" type="application/octet-stream" sparkle:edSignature="Ca6QK4o9oIZggSYuHepIkLLwiiQxZ19kJbublJjqsau310XJaK1Ki6r54MBn/6hB4687dgX/Mab4dtMJgfYhCQ=="></enclosure>
     </item>
     <item>
       <title>Version 1.0.6</title>
@@ -71,6 +83,6 @@ IMPORTANT: This file was signed by Sparkle EdDSA. Any modifications require re-s
   </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: U0/tdJf3ZSv0VTrQEPZ3/BuOJ//B5xxJg7ha0mZDvc62v9vKJzc+6DEOQoqHBP4jK9S+Gk8a14WjXKG6P5WqDA==
-length: 7487
+edSignature: tokGLRn86YsBrEtedK4dEDWMo4pEQ8tEWOctIH5Fbqaj05v56nd2/jNAkTP7Ud6CkTQ20jyfvaivcMthGlrQCA==
+length: 8829
 -->

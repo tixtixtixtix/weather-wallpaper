@@ -859,7 +859,6 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
         } else if statusItem.length != collapsedStatusWidth {
             statusItem.length = collapsedStatusWidth
         }
-        statusContentView.needsLayout = true
 
         let didChangeState = nextState != lastStatusButtonState
         lastStatusButtonState = nextState
@@ -879,59 +878,62 @@ final class StatusBarCrossfadeView: NSView {
     private static let weatherSymbolConfig = NSImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)
     private static let staleSymbolConfig = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .medium)
     private static let updateSymbolConfig = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
+    private static let chevronSymbolConfig = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .semibold)
     private static let tempFont = NSFont.monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .medium)
     private static let itemSpacing: CGFloat = 4
     private static let horizontalPadding: CGFloat = 16
     private static let minimumWidth: CGFloat = 28
 
-    private let weatherContainerView = NSView()
-    private let weatherIconView = NSImageView()
-    private let tempLabel = NSTextField(labelWithString: "")
-    private let staleIconView = NSImageView()
-    private let updateIconView = NSImageView()
-    private let chevronView = NSImageView()
-    private var activeWeatherItems: [(view: NSView, size: NSSize)] = []
+    private struct WeatherKey: Equatable {
+        let symbolName: String
+        let tempText: String?
+        let isStale: Bool
+        let hasPendingUpdate: Bool
+    }
 
-    var weatherAlpha: CGFloat { weatherContainerView.alphaValue }
+    private enum WeatherPart {
+        case symbol(NSImage, NSSize)
+        case text(NSAttributedString, NSSize)
+
+        var size: NSSize {
+            switch self {
+            case let .symbol(_, size), let .text(_, size):
+                return size
+            }
+        }
+    }
+
+    // Render weather iconography + temperature into a single composite template NSImage rather than
+    // hosting an NSTextField subview inside NSStatusBarButton. On multi-display macOS, NSStatusItem
+    // snapshots the button for menu bar replicants by toggling appearance; an embedded layer-backed
+    // NSTextField dirties itself again inside updateLayer during CA::Transaction::commit(), triggering
+    // NSStatusItem._windowNeedsReplicantUpdate: in an endless high-CPU redraw loop.
+    private let weatherImageView = NSImageView()
+    private let chevronView = NSImageView()
+    private var lastWeatherKey: WeatherKey?
+    private var cachedWidth: CGFloat = StatusBarCrossfadeView.minimumWidth
+
+    var weatherAlpha: CGFloat { weatherImageView.alphaValue }
     var chevronAlpha: CGFloat { chevronView.alphaValue }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
 
-        weatherContainerView.wantsLayer = true
-
-        weatherIconView.imageScaling = .scaleNone
-
-        tempLabel.font = Self.tempFont
-        tempLabel.textColor = .labelColor
-        tempLabel.lineBreakMode = .byClipping
-
-        let staleImage = Self.templateSymbol("clock", configuration: Self.staleSymbolConfig)
-        staleIconView.image = staleImage
-        staleIconView.imageScaling = .scaleNone
-        staleIconView.isHidden = true
-
-        let updateImage = Self.templateSymbol("arrow.down.circle.fill", configuration: Self.updateSymbolConfig)
-        updateIconView.image = updateImage
-        updateIconView.imageScaling = .scaleNone
-        updateIconView.isHidden = true
-
-        weatherContainerView.addSubview(weatherIconView)
-        weatherContainerView.addSubview(tempLabel)
-        weatherContainerView.addSubview(staleIconView)
-        weatherContainerView.addSubview(updateIconView)
+        weatherImageView.imageScaling = .scaleNone
+        weatherImageView.wantsLayer = true
+        weatherImageView.alphaValue = 1
 
         let chevronImage = Self.templateSymbol(
             "chevron.up",
-            configuration: NSImage.SymbolConfiguration(pointSize: 12.5, weight: .semibold)
+            configuration: Self.chevronSymbolConfig
         )
         chevronView.image = chevronImage
         chevronView.imageScaling = .scaleNone
         chevronView.wantsLayer = true
         chevronView.alphaValue = 0
 
-        addSubview(weatherContainerView)
+        addSubview(weatherImageView)
         addSubview(chevronView)
     }
 
@@ -944,26 +946,28 @@ final class StatusBarCrossfadeView: NSView {
     override func layout() {
         super.layout()
 
-        weatherContainerView.frame = bounds
-        let contentWidth = Self.contentWidth(for: activeWeatherItems.map(\.size))
-        var x = ((bounds.width - contentWidth) / 2).rounded()
-        for item in activeWeatherItems {
-            item.view.frame = NSRect(
-                x: x,
-                y: ((bounds.height - item.size.height) / 2).rounded(),
-                width: item.size.width,
-                height: item.size.height
+        if let weatherSize = weatherImageView.image?.size {
+            let targetFrame = NSRect(
+                x: ((bounds.width - weatherSize.width) / 2).rounded(),
+                y: ((bounds.height - weatherSize.height) / 2).rounded(),
+                width: weatherSize.width,
+                height: weatherSize.height
             )
-            x += item.size.width + Self.itemSpacing
+            if weatherImageView.frame != targetFrame {
+                weatherImageView.frame = targetFrame
+            }
         }
 
         if let chevronSize = chevronView.image?.size {
-            chevronView.frame = NSRect(
+            let targetFrame = NSRect(
                 x: ((bounds.width - chevronSize.width) / 2).rounded(),
                 y: ((bounds.height - chevronSize.height) / 2).rounded(),
                 width: chevronSize.width,
                 height: chevronSize.height
             )
+            if chevronView.frame != targetFrame {
+                chevronView.frame = targetFrame
+            }
         }
     }
 
@@ -973,24 +977,13 @@ final class StatusBarCrossfadeView: NSView {
         isStale: Bool,
         hasPendingUpdate: Bool
     ) -> CGFloat {
-        var sizes: [NSSize] = []
-        if let image = templateSymbol(symbolName, configuration: weatherSymbolConfig) {
-            sizes.append(image.size)
-        }
-        if let tempText {
-            let label = NSTextField(labelWithString: tempText)
-            label.font = tempFont
-            label.lineBreakMode = .byClipping
-            label.sizeToFit()
-            sizes.append(label.frame.size)
-            if isStale, let staleImage = templateSymbol("clock", configuration: staleSymbolConfig) {
-                sizes.append(staleImage.size)
-            }
-        }
-        if hasPendingUpdate, let updateImage = templateSymbol("arrow.down.circle.fill", configuration: updateSymbolConfig) {
-            sizes.append(updateImage.size)
-        }
-        return totalWidth(for: sizes)
+        let (_, _, width) = buildWeatherParts(
+            symbolName: symbolName,
+            tempText: tempText,
+            isStale: isStale,
+            hasPendingUpdate: hasPendingUpdate
+        )
+        return width
     }
 
     @discardableResult
@@ -1000,69 +993,140 @@ final class StatusBarCrossfadeView: NSView {
         isStale: Bool,
         hasPendingUpdate: Bool
     ) -> CGFloat {
-        let image = Self.templateSymbol(symbolName, configuration: Self.weatherSymbolConfig)
-        weatherIconView.image = image
-
-        var items: [(view: NSView, size: NSSize)] = []
-        if let image {
-            weatherIconView.isHidden = false
-            items.append((weatherIconView, image.size))
-        } else {
-            weatherIconView.isHidden = true
+        let key = WeatherKey(
+            symbolName: symbolName,
+            tempText: tempText,
+            isStale: isStale,
+            hasPendingUpdate: hasPendingUpdate
+        )
+        if key == lastWeatherKey {
+            return cachedWidth
         }
+        lastWeatherKey = key
 
-        if let tempText {
-            tempLabel.stringValue = tempText
-            tempLabel.isHidden = false
-            tempLabel.sizeToFit()
-            items.append((tempLabel, tempLabel.frame.size))
-
-            staleIconView.isHidden = !isStale
-            if isStale, let staleSize = staleIconView.image?.size {
-                items.append((staleIconView, staleSize))
-            }
-        } else {
-            tempLabel.stringValue = ""
-            tempLabel.isHidden = true
-            staleIconView.isHidden = true
-        }
-
-        updateIconView.isHidden = !hasPendingUpdate
-        if hasPendingUpdate, let updateSize = updateIconView.image?.size {
-            items.append((updateIconView, updateSize))
-        }
-
-        activeWeatherItems = items
+        let (parts, contentSize, width) = Self.buildWeatherParts(
+            symbolName: symbolName,
+            tempText: tempText,
+            isStale: isStale,
+            hasPendingUpdate: hasPendingUpdate
+        )
+        let image = Self.renderCompositeTemplateImage(parts: parts, contentSize: contentSize)
+        weatherImageView.image = image
+        weatherImageView.isHidden = image == nil
+        cachedWidth = width
         needsLayout = true
-        return Self.totalWidth(for: items.map(\.size))
+        return width
     }
 
     func setExpanded(_ expanded: Bool, animated: Bool) {
         let weatherAlpha: CGFloat = expanded ? 0 : 1
         let chevronAlpha: CGFloat = expanded ? 1 : 0
+        guard weatherImageView.alphaValue != weatherAlpha || chevronView.alphaValue != chevronAlpha else {
+            return
+        }
 
         if animated {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.31
                 context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 context.allowsImplicitAnimation = true
-                weatherContainerView.animator().alphaValue = weatherAlpha
+                weatherImageView.animator().alphaValue = weatherAlpha
                 chevronView.animator().alphaValue = chevronAlpha
             }
         } else {
-            weatherContainerView.alphaValue = weatherAlpha
+            weatherImageView.alphaValue = weatherAlpha
             chevronView.alphaValue = chevronAlpha
         }
     }
 
-    private static func totalWidth(for sizes: [NSSize]) -> CGFloat {
-        max(ceil(contentWidth(for: sizes)) + horizontalPadding, minimumWidth)
+    private static func buildWeatherParts(
+        symbolName: String,
+        tempText: String?,
+        isStale: Bool,
+        hasPendingUpdate: Bool
+    ) -> (parts: [WeatherPart], contentSize: NSSize, totalWidth: CGFloat) {
+        var parts: [WeatherPart] = []
+        if let image = monochromeSymbol(symbolName, configuration: weatherSymbolConfig) {
+            parts.append(.symbol(image, image.size))
+        }
+        if let tempText {
+            let attributed = NSAttributedString(
+                string: tempText,
+                attributes: [
+                    .font: tempFont,
+                    .foregroundColor: NSColor.black
+                ]
+            )
+            let rawSize = attributed.size()
+            let textSize = NSSize(width: ceil(rawSize.width), height: ceil(rawSize.height))
+            parts.append(.text(attributed, textSize))
+            if isStale, let staleImage = monochromeSymbol("clock", configuration: staleSymbolConfig) {
+                parts.append(.symbol(staleImage, staleImage.size))
+            }
+        }
+        if hasPendingUpdate, let updateImage = monochromeSymbol("arrow.down.circle.fill", configuration: updateSymbolConfig) {
+            parts.append(.symbol(updateImage, updateImage.size))
+        }
+
+        let sizes = parts.map(\.size)
+        let width = contentWidth(for: sizes)
+        let height = sizes.map(\.height).max() ?? 0
+        return (parts, NSSize(width: width, height: height), totalWidth(forContentWidth: width))
+    }
+
+    private static func renderCompositeTemplateImage(parts: [WeatherPart], contentSize: NSSize) -> NSImage? {
+        guard !parts.isEmpty, contentSize.width > 0, contentSize.height > 0 else { return nil }
+        let canvasSize = NSSize(width: ceil(contentSize.width), height: ceil(contentSize.height))
+        let image = NSImage(size: canvasSize, flipped: false) { _ in
+            let drawContent = {
+                var x: CGFloat = 0
+                for part in parts {
+                    switch part {
+                    case let .symbol(symbol, size):
+                        let rect = NSRect(
+                            x: x,
+                            y: ((canvasSize.height - size.height) / 2).rounded(),
+                            width: size.width,
+                            height: size.height
+                        )
+                        symbol.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1.0)
+                        x += size.width + itemSpacing
+                    case let .text(attributed, size):
+                        let origin = NSPoint(
+                            x: x,
+                            y: ((canvasSize.height - size.height) / 2).rounded()
+                        )
+                        attributed.draw(at: origin)
+                        x += size.width + itemSpacing
+                    }
+                }
+            }
+            if let aqua = NSAppearance(named: .aqua) {
+                aqua.performAsCurrentDrawingAppearance(drawContent)
+            } else {
+                drawContent()
+            }
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
+    private static func totalWidth(forContentWidth width: CGFloat) -> CGFloat {
+        max(ceil(width) + horizontalPadding, minimumWidth)
     }
 
     private static func contentWidth(for sizes: [NSSize]) -> CGFloat {
         guard !sizes.isEmpty else { return 0 }
         let total = sizes.reduce(CGFloat(0)) { $0 + $1.width }
         return total + CGFloat(sizes.count - 1) * itemSpacing
+    }
+
+    private static func monochromeSymbol(_ name: String, configuration: NSImage.SymbolConfiguration) -> NSImage? {
+        let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(configuration)
+        image?.isTemplate = false
+        return image
     }
 
     private static func templateSymbol(_ name: String, configuration: NSImage.SymbolConfiguration) -> NSImage? {

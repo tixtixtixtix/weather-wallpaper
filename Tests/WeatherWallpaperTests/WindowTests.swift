@@ -831,6 +831,25 @@ final class WindowTests: XCTestCase {
         button.layoutSubtreeIfNeeded()
         XCTAssertEqual(button.frame.width, width2, accuracy: 0.5)
         XCTAssertGreaterThanOrEqual(button.frame.height, 20)
+
+        // Regression guard: never embed NSTextField subviews inside NSStatusBarButton, which
+        // triggers an infinite NSStatusItem replicant redraw loop on multi-display macOS.
+        func containsTextField(_ view: NSView) -> Bool {
+            if view is NSTextField { return true }
+            return view.subviews.contains(where: containsTextField)
+        }
+        XCTAssertFalse(containsTextField(content))
+
+        // Unchanged weather updates must be idempotent and avoid dirtying layout.
+        XCTAssertFalse(content.needsLayout)
+        let repeatedWidth = content.updateWeather(
+            symbolName: "cloud.sun.fill",
+            tempText: "22°",
+            isStale: false,
+            hasPendingUpdate: false
+        )
+        XCTAssertEqual(repeatedWidth, width2, accuracy: 0.001)
+        XCTAssertFalse(content.needsLayout)
     }
 
     @MainActor
