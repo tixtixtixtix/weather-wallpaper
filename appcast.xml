@@ -9,6 +9,19 @@ IMPORTANT: This file was signed by Sparkle EdDSA. Any modifications require re-s
     <description>Signed software updates for Weather Wallpaper.</description>
     <language>en</language>
     <item>
+      <title>Version 1.0.9</title>
+      <pubDate>Sun, 13 Dec 2026 18:24:09 +0000</pubDate>
+      <sparkle:version>10</sparkle:version>
+      <sparkle:shortVersionString>1.0.9</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description sparkle:format="markdown">- Added one-click native macOS desktop widget detection (`Detect Widgets` / `Add Missing Widgets` / `Replace All with Detected`) using CoreGraphics window metadata with zero Screen Recording permission prompts
+- Added a full-screen live interactive **Arrange on Desktop** overlay editor to drag, resize, draw new widget areas, adjust corner radii visually, snap to widgets and standard macOS widget sizes, undo/redo, and preview live rain splashes in real time
+- Added an interactive **Visual Layout** mini-canvas and standard widget size presets (`Small`, `Medium`, `Large`, `Extra Large`) directly in **Settings → Widget Rain**
+- Fixed a SwiftUI `ForEach` out-of-range crash when removing or replacing widget areas in Settings and added regression tests covering widget detection, geometry, and layout updates</description>
+      <sparkle:fullReleaseNotesLink>https://github.com/tixtixtixtix/weather-wallpaper/releases/tag/v1.0.9</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.0.9/WeatherWallpaper-1.0.9.zip" length="12989495" type="application/octet-stream" sparkle:edSignature="ZsagdqAtSSB8PG25XMo1/lChVHXCO7HIAgCqdPKhF4cSBMp8AabXcgdAmeoCuvNu5AXdCbiwZBJTAfvCeAwvCg==" />
+    </item>
+    <item>
       <title>Version 1.0.8</title>
       <pubDate>Sat, 12 Dec 2026 18:35:15 +0000</pubDate>
       <sparkle:version>9</sparkle:version>
@@ -18,7 +31,7 @@ IMPORTANT: This file was signed by Sparkle EdDSA. Any modifications require re-s
 - Guarded `StatusBarCrossfadeView` layout frame updates and deduplicated unchanged weather status bar updates to eliminate redundant layout work
 - Added regression tests verifying the status bar view hierarchy contains no `NSTextField` subviews and stays idempotent across repeated updates</description>
       <sparkle:fullReleaseNotesLink>https://github.com/tixtixtixtix/weather-wallpaper/releases/tag/v1.0.8</sparkle:fullReleaseNotesLink>
-      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.0.8/WeatherWallpaper-1.0.8.zip" length="12497153" type="application/octet-stream" sparkle:edSignature="9KgMTG+hnjrS6m0KSPi5WmnrswNoU92ufrJwCIYdr5L/sy/zDqPLiF7klsLtJc8weE+KGuczc+fPBep1F8JLDA==" />
+      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.0.8/WeatherWallpaper-1.0.8.zip" length="12497153" type="application/octet-stream" sparkle:edSignature="9KgMTG+hnjrS6m0KSPi5WmnrswNoU92ufrJwCIYdr5L/sy/zDqPLiF7klsLtJc8weE+KGuczc+fPBep1F8JLDA=="></enclosure>
     </item>
     <item>
       <title>Version 1.0.7</title>
@@ -83,6 +96,6 @@ IMPORTANT: This file was signed by Sparkle EdDSA. Any modifications require re-s
   </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: tokGLRn86YsBrEtedK4dEDWMo4pEQ8tEWOctIH5Fbqaj05v56nd2/jNAkTP7Ud6CkTQ20jyfvaivcMthGlrQCA==
-length: 8829
+edSignature: /ZJfM/dATgPjKIPLJl8bXAnEfYeG2ICWTCkTPbAFoe7FCrVJMq+7lrVheeuoApaP17pGMoRoFJF5FnkOM7ORDQ==
+length: 10438
 -->

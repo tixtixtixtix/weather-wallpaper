@@ -10,6 +10,8 @@ struct PreferencesView: View {
     @State private var history = SettingsNavigationHistory(initial: .general)
     @State private var citySheetPresented = false
     @State private var diagnosticsPresented = false
+    @State private var widgetDetectionStatus: String?
+    @State private var widgetDetectionDismissTask: Task<Void, Never>?
     @FocusState private var isSidebarFocused: Bool
 
     private var sidebarSelection: Binding<SettingsPane?> {
@@ -55,7 +57,11 @@ struct PreferencesView: View {
         .onChange(of: model.widgetRainAreas.count) { _, newCount in
             history.reconcile(widgetAreaCount: newCount)
         }
-        .onDisappear { model.showsWidgetGuide = false }
+        .onDisappear {
+            model.showsWidgetGuide = false
+            widgetDetectionDismissTask?.cancel()
+            widgetDetectionDismissTask = nil
+        }
         .alert("Weather Wallpaper", isPresented: Binding(
             get: { model.generalError != nil },
             set: { if !$0 { model.generalError = nil } }
@@ -89,9 +95,8 @@ struct PreferencesView: View {
                     SettingsSidebarRow(pane: .widgetRain, dimmed: true)
                         .tag(SettingsPane.widgetRain)
                 } else {
-                    ForEach(model.widgetRainAreas.indices, id: \.self) { index in
-                        let enabled = model.widgetRainAreas[index].enabled
-                        SettingsSidebarRow(pane: .widgetArea(index), dimmed: !enabled)
+                    ForEach(Array(model.widgetRainAreas.enumerated()), id: \.offset) { index, area in
+                        SettingsSidebarRow(pane: .widgetArea(index), dimmed: !area.enabled)
                             .tag(SettingsPane.widgetArea(index))
                             .contextMenu {
                                 Button("Duplicate") { duplicateWidgetArea(at: index) }
@@ -156,19 +161,39 @@ struct PreferencesView: View {
             case .notchHaze:
                 NotchHazeSettingsPane(model: model)
             case .widgetRain:
-                WidgetRainEmptyPane(model: model, onAddWidgetArea: addWidgetArea)
+                WidgetRainEmptyPane(
+                    model: model,
+                    detectionStatus: widgetDetectionStatus,
+                    onArrangeOnDesktop: { arrangeWidgetsOnDesktop(initialSelection: nil) },
+                    onDetectWidgets: detectDesktopWidgets,
+                    onAddWidgetPreset: addWidgetPreset,
+                    onAddDrawnArea: addDrawnWidgetArea
+                )
             case let .widgetArea(index):
                 if model.widgetRainAreas.indices.contains(index) {
                     WidgetAreaSettingsPane(
                         model: model,
                         index: index,
+                        detectionStatus: widgetDetectionStatus,
+                        onSelectWidgetArea: selectWidgetArea,
+                        onArrangeOnDesktop: { arrangeWidgetsOnDesktop(initialSelection: index) },
+                        onDetectWidgets: detectDesktopWidgets,
+                        onAddWidgetPreset: addWidgetPreset,
+                        onAddDrawnArea: addDrawnWidgetArea,
                         onAddWidgetArea: addWidgetArea,
                         onDuplicateWidgetArea: duplicateWidgetArea,
                         onRemoveWidgetArea: removeWidgetArea,
                         onRemoveAllWidgetAreas: removeAllWidgetAreas
                     )
                 } else {
-                    WidgetRainEmptyPane(model: model, onAddWidgetArea: addWidgetArea)
+                    WidgetRainEmptyPane(
+                        model: model,
+                        detectionStatus: widgetDetectionStatus,
+                        onArrangeOnDesktop: { arrangeWidgetsOnDesktop(initialSelection: nil) },
+                        onDetectWidgets: detectDesktopWidgets,
+                        onAddWidgetPreset: addWidgetPreset,
+                        onAddDrawnArea: addDrawnWidgetArea
+                    )
                 }
             case .about:
                 AboutSettingsPane(model: model, diagnosticsPresented: $diagnosticsPresented)
@@ -183,16 +208,94 @@ struct PreferencesView: View {
 
     // MARK: - Widget Actions
 
-    private func addWidgetArea() {
+    private func arrangeWidgetsOnDesktop(initialSelection: Int?) {
+        WidgetDesktopOverlayController.shared.present(
+            model: model,
+            initialSelection: initialSelection
+        ) { selectedIndex in
+            history.reconcile(widgetAreaCount: model.widgetRainAreas.count)
+            if let selectedIndex, model.widgetRainAreas.indices.contains(selectedIndex) {
+                history.navigate(to: .widgetArea(selectedIndex))
+            }
+        }
+    }
+
+    private func detectDesktopWidgets(replaceExisting: Bool) {
+        let result = model.detectDesktopWidgets()
+        guard !result.areas.isEmpty else {
+            showWidgetDetectionStatus("No macOS desktop widgets found on \(result.sourceDisplayName). Use Arrange on Desktop to draw areas.")
+            return
+        }
+
+        let previousCount = model.widgetRainAreas.count
+        if previousCount == 0 || replaceExisting {
+            model.setWidgetRainAreas(result.areas)
+            history.reconcile(widgetAreaCount: result.areas.count)
+            if !result.areas.isEmpty {
+                history.navigate(to: .widgetArea(0))
+            }
+            let noun = result.areas.count == 1 ? "widget" : "widgets"
+            if result.usedFallbackDisplay {
+                showWidgetDetectionStatus("Detected \(result.areas.count) desktop \(noun) from \(result.sourceDisplayName).")
+            } else {
+                showWidgetDetectionStatus("Detected \(result.areas.count) desktop \(noun).")
+            }
+            return
+        }
+
+        let merged = DesktopWidgetDetector.merging(detected: result.areas, into: model.widgetRainAreas)
+        if merged.addedCount > 0 {
+            let firstNewIndex = previousCount
+            model.setWidgetRainAreas(merged.areas)
+            history.didAddWidgetArea(at: min(firstNewIndex, merged.areas.count - 1), previousCount: previousCount)
+            let noun = merged.addedCount == 1 ? "widget" : "widgets"
+            showWidgetDetectionStatus("Added \(merged.addedCount) new desktop \(noun).")
+        } else {
+            showWidgetDetectionStatus("All \(result.areas.count) desktop widgets are already mapped.")
+        }
+    }
+
+    private func showWidgetDetectionStatus(_ message: String) {
+        widgetDetectionStatus = message
+        widgetDetectionDismissTask?.cancel()
+        widgetDetectionDismissTask = Task {
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            await MainActor.run { widgetDetectionStatus = nil }
+        }
+    }
+
+    private func selectWidgetArea(at index: Int) {
+        guard model.widgetRainAreas.indices.contains(index) else { return }
+        history.navigate(to: .widgetArea(index))
+    }
+
+    private func addWidgetPreset(_ preset: WidgetPresetSize) {
         var areas = model.widgetRainAreas
         guard areas.count < WidgetRainArea.maximumCount else { return }
         let previousCount = areas.count
-        var area = WidgetRainArea()
-        area.enabled = true
+        let area = WidgetAreaEditorGeometry.placePreset(
+            preset,
+            avoiding: areas,
+            in: model.referenceWidgetCanvasMetrics
+        )
         areas.append(area)
         model.setWidgetRainAreas(areas)
         model.showsWidgetGuide = true
         history.didAddWidgetArea(at: areas.count - 1, previousCount: previousCount)
+    }
+
+    private func addDrawnWidgetArea(_ area: WidgetRainArea) {
+        var areas = model.widgetRainAreas
+        guard areas.count < WidgetRainArea.maximumCount else { return }
+        let previousCount = areas.count
+        areas.append(area.sanitized)
+        model.setWidgetRainAreas(areas)
+        model.showsWidgetGuide = true
+        history.didAddWidgetArea(at: areas.count - 1, previousCount: previousCount)
+    }
+
+    private func addWidgetArea() {
+        addWidgetPreset(.small)
     }
 
     private func duplicateWidgetArea(at index: Int) {
@@ -822,21 +925,40 @@ private struct NotchHazeSettingsPane: View {
 
 private struct WidgetRainEmptyPane: View {
     let model: AppModel
-    let onAddWidgetArea: () -> Void
+    let detectionStatus: String?
+    let onArrangeOnDesktop: () -> Void
+    let onDetectWidgets: (_ replaceExisting: Bool) -> Void
+    let onAddWidgetPreset: (WidgetPresetSize) -> Void
+    let onAddDrawnArea: (WidgetRainArea) -> Void
 
     var body: some View {
         SettingsPageHeader(pane: .widgetRain, dimmed: true)
 
-        Section {
-            LabeledContent {
-                Button("Add Widget Area", action: onAddWidgetArea)
-                    .pillButton()
-                    .disabled(model.widgetRainAreas.count >= WidgetRainArea.maximumCount)
-            } label: {
-                SettingsRowLabel(title: "Widget areas", systemImage: "square.dashed")
-            }
-            .help("Configure up to \(WidgetRainArea.maximumCount) manual rounded areas where raindrops bounce off the top edge. No automatic detection; rain stays behind desktop widgets.")
+        Section("Visual Layout") {
+            VStack(alignment: .leading, spacing: 12) {
+                WidgetLayoutCanvasView(
+                    areas: model.widgetRainAreas,
+                    selectedIndex: nil,
+                    metrics: model.referenceWidgetCanvasMetrics,
+                    onSelectArea: { _ in },
+                    onUpdateAreas: { model.setWidgetRainAreas($0) },
+                    onAddDrawnArea: onAddDrawnArea
+                )
 
+                WidgetLayoutQuickActionsBar(
+                    areaCount: model.widgetRainAreas.count,
+                    canAdd: model.widgetRainAreas.count < WidgetRainArea.maximumCount,
+                    statusMessage: detectionStatus,
+                    onArrangeOnDesktop: onArrangeOnDesktop,
+                    onDetectWidgets: onDetectWidgets,
+                    onAddPreset: onAddWidgetPreset
+                )
+            }
+            .padding(.vertical, 4)
+            .help("Detect native macOS desktop widgets automatically, or drag and draw up to \(WidgetRainArea.maximumCount) rounded areas where raindrops splash off the top edge.")
+        }
+
+        Section {
             LabeledContent {
                 Text(model.referenceScreenSummary)
                     .foregroundStyle(.secondary)
@@ -851,6 +973,12 @@ private struct WidgetRainEmptyPane: View {
 private struct WidgetAreaSettingsPane: View {
     @Bindable var model: AppModel
     let index: Int
+    let detectionStatus: String?
+    let onSelectWidgetArea: (Int) -> Void
+    let onArrangeOnDesktop: () -> Void
+    let onDetectWidgets: (_ replaceExisting: Bool) -> Void
+    let onAddWidgetPreset: (WidgetPresetSize) -> Void
+    let onAddDrawnArea: (WidgetRainArea) -> Void
     let onAddWidgetArea: () -> Void
     let onDuplicateWidgetArea: (Int) -> Void
     let onRemoveWidgetArea: (Int) -> Void
@@ -866,6 +994,29 @@ private struct WidgetAreaSettingsPane: View {
             let pixelHeight = model.referencePixelHeight
             let pixelScale = model.referencePixelScale
             SettingsPageHeader(pane: .widgetArea(index), dimmed: !area.enabled)
+
+            Section("Visual Layout") {
+                VStack(alignment: .leading, spacing: 12) {
+                    WidgetLayoutCanvasView(
+                        areas: areas,
+                        selectedIndex: index,
+                        metrics: model.referenceWidgetCanvasMetrics,
+                        onSelectArea: onSelectWidgetArea,
+                        onUpdateAreas: { model.setWidgetRainAreas($0) },
+                        onAddDrawnArea: onAddDrawnArea
+                    )
+
+                    WidgetLayoutQuickActionsBar(
+                        areaCount: areas.count,
+                        canAdd: canAdd,
+                        statusMessage: detectionStatus,
+                        onArrangeOnDesktop: onArrangeOnDesktop,
+                        onDetectWidgets: onDetectWidgets,
+                        onAddPreset: onAddWidgetPreset
+                    )
+                }
+                .padding(.vertical, 4)
+            }
 
             Section("Behavior") {
                 Toggle(isOn: Binding(

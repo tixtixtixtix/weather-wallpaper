@@ -42,8 +42,19 @@ final class AppModel {
     private(set) var referencePixelScale: Double = 1
     private(set) var referencePixelWidth: Double = 1920
     private(set) var referencePixelHeight: Double = 1080
+    private(set) var referenceLogicalSize = CGSize(width: 1920, height: 1080)
+    private(set) var referenceMenuBarHeight: CGFloat = 25
+    private(set) var referenceBottomInset: CGFloat = 0
+    private(set) var isEditingWidgetOverlay = false
     var referenceScreenSummary: String {
         "\(referenceScreenName) (\(Int(referencePixelWidth)) × \(Int(referencePixelHeight)) px)"
+    }
+    var referenceWidgetCanvasMetrics: WidgetCanvasMetrics {
+        WidgetCanvasMetrics(
+            logicalSize: referenceLogicalSize,
+            menuBarHeight: referenceMenuBarHeight,
+            bottomInset: referenceBottomInset
+        )
     }
 
     var previewKind: WeatherKind? {
@@ -132,6 +143,43 @@ final class AppModel {
         scheduleDebouncedSave()
     }
 
+    func beginWidgetOverlayPreview(_ areas: [WidgetRainArea]) {
+        isEditingWidgetOverlay = true
+        widgetOverlayPreviewAreas = Array(areas.prefix(WidgetRainArea.maximumCount)).map(\.sanitized)
+        updatePolicy()
+    }
+
+    func updateWidgetOverlayPreview(_ areas: [WidgetRainArea]) {
+        guard isEditingWidgetOverlay else { return }
+        let sanitized = Array(areas.prefix(WidgetRainArea.maximumCount)).map(\.sanitized)
+        guard widgetOverlayPreviewAreas != sanitized else { return }
+        widgetOverlayPreviewAreas = sanitized
+        updatePolicy()
+    }
+
+    func commitWidgetOverlayPreview(_ areas: [WidgetRainArea]) {
+        isEditingWidgetOverlay = false
+        widgetOverlayPreviewAreas = nil
+        let sanitized = Array(areas.prefix(WidgetRainArea.maximumCount)).map(\.sanitized)
+        if widgetRainAreas != sanitized {
+            widgetRainAreas = sanitized
+            preferences.widgetRainAreas = sanitized
+            saveImmediately()
+        }
+        updatePolicy()
+    }
+
+    func cancelWidgetOverlayPreview() {
+        guard isEditingWidgetOverlay || widgetOverlayPreviewAreas != nil else { return }
+        isEditingWidgetOverlay = false
+        widgetOverlayPreviewAreas = nil
+        updatePolicy()
+    }
+
+    func detectDesktopWidgets() -> DesktopWidgetDetectionResult {
+        DesktopWidgetDetector.detectLiveWidgets()
+    }
+
     @ObservationIgnored let previewEnvironment: SceneEnvironment
     @ObservationIgnored let desktopEnvironment: SceneEnvironment
     @ObservationIgnored let updater: SparkleUpdateController
@@ -141,6 +189,8 @@ final class AppModel {
     @ObservationIgnored var onAppIconKeyChanged: ((AppIconKey) -> Void)?
     @ObservationIgnored var onMenuBarStateChanged: (() -> Void)?
     @ObservationIgnored var onHoverPreferenceChanged: ((Bool, Double) -> Void)?
+    @ObservationIgnored var onStopWidgetOverlay: (() -> Void)?
+    @ObservationIgnored private var widgetOverlayPreviewAreas: [WidgetRainArea]?
 
     @ObservationIgnored private let weatherClient = WeatherClient()
     @ObservationIgnored private let logger = Logger(subsystem: "com.weatherwallpaper.mac", category: "App")
@@ -236,6 +286,8 @@ final class AppModel {
     }
 
     func stop() {
+        onStopWidgetOverlay?()
+        cancelWidgetOverlayPreview()
         flushPendingSave()
         heartbeat?.cancel()
         weatherTask?.cancel()
@@ -537,12 +589,27 @@ final class AppModel {
         let screen = NSScreen.screens.first
         let name = screen?.localizedName ?? "Primary display"
         let scale = Double(screen?.backingScaleFactor ?? 1)
-        let width = Double(screen?.frame.width ?? 1920) * scale
-        let height = Double(screen?.frame.height ?? 1080) * scale
+        let logicalWidth = screen?.frame.width ?? 1920
+        let logicalHeight = screen?.frame.height ?? 1080
+        let width = Double(logicalWidth) * scale
+        let height = Double(logicalHeight) * scale
+        let logicalSize = CGSize(width: logicalWidth, height: logicalHeight)
+        let menuBarHeight: CGFloat
+        let bottomInset: CGFloat
+        if let screen {
+            menuBarHeight = max(0, screen.frame.maxY - screen.visibleFrame.maxY)
+            bottomInset = max(0, screen.visibleFrame.minY - screen.frame.minY)
+        } else {
+            menuBarHeight = 25
+            bottomInset = 0
+        }
         if referenceScreenName != name { referenceScreenName = name }
         if referencePixelScale != scale { referencePixelScale = scale }
         if referencePixelWidth != width { referencePixelWidth = width }
         if referencePixelHeight != height { referencePixelHeight = height }
+        if referenceLogicalSize != logicalSize { referenceLogicalSize = logicalSize }
+        if referenceMenuBarHeight != menuBarHeight { referenceMenuBarHeight = menuBarHeight }
+        if referenceBottomInset != bottomInset { referenceBottomInset = bottomInset }
     }
 
     private func handleCloudTuningChanged() {
@@ -736,8 +803,8 @@ final class AppModel {
         policy.cloudSteps = efficient ? 20 : 48
         policy.meteorSpeed = Float(max(0.25, min(2.5, meteorSpeed)))
         policy.permitsMeteors = preferences.meteorsEnabled ?? true
-        policy.widgetRainAreas = widgetRainAreas
-        policy.showsWidgetGuide = showsWidgetGuide
+        policy.widgetRainAreas = widgetOverlayPreviewAreas ?? widgetRainAreas
+        policy.showsWidgetGuide = isEditingWidgetOverlay ? false : showsWidgetGuide
         policy.notchHaze = notchHaze
         desktopEnvironment.setPolicy(policy)
         var previewPolicy = policy
