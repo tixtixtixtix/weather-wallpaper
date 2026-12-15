@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let windowPresence = WindowPresenceController()
     let appIconController = AppIconController()
     private var menuBarController: WeatherMenuBarController?
+    private var desktopWidgetController: WeatherWidgetController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         ProcessInfo.processInfo.disableAutomaticTermination(Self.automaticTerminationReason)
@@ -22,11 +23,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         windowPresence.onDidEnterRegularPolicy = { [weak self] in
             self?.appIconController.reapplyForDockVisibility()
         }
+        windowPresence.onDidChangeActivationPolicy = { [weak self] _ in
+            DispatchQueue.main.async { [weak self] in
+                self?.desktopWidgetController?.reassertVisibilityAfterPolicyChange()
+            }
+        }
         model.onShowInDockChanged = { [weak self] showInDock in
             self?.windowPresence.setKeepInDock(showInDock)
         }
         model.onAppIconKeyChanged = { [weak self] key in
             self?.appIconController.apply(key: key)
+        }
+        model.onDesktopWidgetEnabledChanged = { [weak self] enabled in
+            self?.desktopWidgetController?.syncVisibility(enabled: enabled)
+        }
+        model.onDesktopWidgetConfigurationChanged = { [weak self] _ in
+            self?.desktopWidgetController?.applyConfigurationAndSurface()
+        }
+        model.onDesktopWidgetFloatOnTopChanged = { [weak self] floatOnTop in
+            self?.desktopWidgetController?.updateFloatOnTop(floatOnTop)
+        }
+        model.onDesktopWidgetBackdropInvalidated = { [weak self] in
+            self?.desktopWidgetController?.refreshBackdropColor()
+        }
+        model.onResetDesktopWidgetPosition = { [weak self] in
+            self?.desktopWidgetController?.resetPosition()
+        }
+        model.onScreenParametersChanged = { [weak self] in
+            self?.desktopWidgetController?.reconcilePositionForScreens()
         }
         model.updater.onPrepareForRelaunch = { [weak self] in
             self?.prepareForUpdateRelaunch()
@@ -39,7 +63,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
         menuBar.start()
         menuBarController = menuBar
+        let desktopWidget = WeatherWidgetController(
+            model: model,
+            openWidgetSettings: { [weak self] in self?.openSettingsWindow(to: .desktopWidget) },
+            openMainWindow: { [weak self] in self?.windowPresence.openMainWindow() }
+        )
+        desktopWidget.onCardFrameChanged = { [weak self] placement in
+            guard let self else { return }
+            guard let placement else {
+                self.model.setLiveDesktopWidgetRainArea(nil)
+                return
+            }
+            let rainArea = DesktopWidgetSnapping.widgetRainArea(
+                forAppKitFrame: placement.cardFrame,
+                screenFrame: placement.screenFrame,
+                cornerRadius: self.model.desktopWidgetConfiguration.size.cornerRadius
+            )
+            self.model.setLiveDesktopWidgetRainArea(rainArea)
+        }
+        desktopWidgetController = desktopWidget
         model.start()
+        desktopWidget.syncVisibility(enabled: model.desktopWidgetEnabled)
         appIconController.apply(key: model.activeAppIconKey)
     }
 
@@ -54,13 +98,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         model.onShowInDockChanged = nil
         model.onAppIconKeyChanged = nil
+        model.onDesktopWidgetEnabledChanged = nil
+        model.onDesktopWidgetConfigurationChanged = nil
+        model.onDesktopWidgetFloatOnTopChanged = nil
+        model.onDesktopWidgetBackdropInvalidated = nil
+        model.onResetDesktopWidgetPosition = nil
+        model.onScreenParametersChanged = nil
+        windowPresence.onDidChangeActivationPolicy = nil
+        desktopWidgetController?.stop()
+        desktopWidgetController = nil
         menuBarController?.stop()
         menuBarController = nil
         model.stop()
         ProcessInfo.processInfo.enableAutomaticTermination(Self.automaticTerminationReason)
     }
 
-    private func openSettingsWindow() {
+    private func openSettingsWindow(to pane: SettingsPane? = nil) {
+        if let pane {
+            SettingsWindowCoordinator.shared.openSettings(to: pane)
+            return
+        }
         if let showSettings = model.showSettingsWindow {
             showSettings()
             return
@@ -69,6 +126,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func prepareForUpdateRelaunch() {
+        desktopWidgetController?.stop()
+        desktopWidgetController = nil
         menuBarController?.stop()
         menuBarController = nil
         model.stop()
@@ -148,6 +207,9 @@ private struct WallpaperCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("Show Weather Wallpaper") { WindowPresenceController.showMainWindow(using: openWindow) }
                 .keyboardShortcut("0", modifiers: .command)
+            Button(model.desktopWidgetEnabled ? "Hide Desktop Widget" : "Show Desktop Widget") {
+                model.setDesktopWidgetEnabled(!model.desktopWidgetEnabled)
+            }
         }
         CommandGroup(replacing: .appSettings) {
             Button("Settings…") { SettingsWindowCoordinator.shared.openSettings(using: openWindow) }

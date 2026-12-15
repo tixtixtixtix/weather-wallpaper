@@ -6,6 +6,7 @@ enum SettingsPane: Hashable, Sendable {
     case playback
     case sky
     case notchHaze
+    case desktopWidget
     case widgetRain
     case widgetArea(Int)
     case about
@@ -17,6 +18,7 @@ enum SettingsPane: Hashable, Sendable {
         case .playback: "Playback"
         case .sky: "Sky"
         case .notchHaze: "Notch Haze"
+        case .desktopWidget: "Desktop Widget"
         case .widgetRain: "Widget Rain"
         case let .widgetArea(index): "Widget \(index + 1)"
         case .about: "About"
@@ -30,6 +32,7 @@ enum SettingsPane: Hashable, Sendable {
         case .playback: "SettingsPlayback"
         case .sky: "SettingsSky"
         case .notchHaze: "SettingsNotchHaze"
+        case .desktopWidget: "SettingsDesktopWidget"
         case .widgetRain, .widgetArea: "SettingsWidgetRain"
         case .about: "SettingsAbout"
         }
@@ -44,6 +47,7 @@ enum SettingsPane: Hashable, Sendable {
         case .playback: "play.fill"
         case .sky: "cloud.sun.fill"
         case .notchHaze: "moon.haze.fill"
+        case .desktopWidget: "macwindow.on.rectangle"
         case .widgetRain, .widgetArea: "cloud.rain.fill"
         case .about: "info.circle"
         }

@@ -21,7 +21,7 @@ cat > "$OUT_ROOT/Contents.json" <<'EOF'
 }
 EOF
 
-for icon in SettingsGeneral SettingsWeather SettingsPlayback SettingsSky SettingsNotchHaze SettingsWidgetRain SettingsAbout; do
+for icon in SettingsGeneral SettingsWeather SettingsPlayback SettingsSky SettingsNotchHaze SettingsDesktopWidget SettingsWidgetRain SettingsAbout; do
   bundle="$SRC_DIR/$icon.icon"
   if [ ! -d "$bundle" ]; then
     echo "error: missing icon bundle $bundle (run python3 Scripts/generate-settings-icons.py first)" >&2

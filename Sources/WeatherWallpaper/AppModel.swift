@@ -17,6 +17,8 @@ final class AppModel {
     private(set) var isLowPower = false
     private(set) var isOnBattery = false
     private(set) var isReduceMotion = false
+    private(set) var thermalState: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
+    private(set) var isDesktopWidgetSuspended = false
     private(set) var powerDescription = "Ready"
     private(set) var wallpaperActive = false
     private(set) var displayCount = NSScreen.screens.count
@@ -38,6 +40,11 @@ final class AppModel {
     private(set) var openOnHover: Bool
     private(set) var hoverOpenDelay: Double
     private(set) var showInDock: Bool
+    private(set) var desktopWidgetConfiguration: DesktopWidgetConfiguration
+    private(set) var systemWidgetAppearance: SystemWidgetAppearanceSnapshot = .defaultDark
+    var desktopWidgetEnabled: Bool { desktopWidgetConfiguration.enabled }
+    var desktopWidgetAnonymizeLocation: Bool { desktopWidgetConfiguration.anonymizeLocation }
+    var desktopWidgetFloatOnTop: Bool { desktopWidgetConfiguration.floatOnTop }
     private(set) var referenceScreenName = "the primary display"
     private(set) var referencePixelScale: Double = 1
     private(set) var referencePixelWidth: Double = 1920
@@ -115,6 +122,7 @@ final class AppModel {
         timeFormat = format
         preferences.timeFormat = format
         saveImmediately()
+        syncDesktopWidgetState()
         onMenuBarStateChanged?()
     }
 
@@ -182,6 +190,7 @@ final class AppModel {
 
     @ObservationIgnored let previewEnvironment: SceneEnvironment
     @ObservationIgnored let desktopEnvironment: SceneEnvironment
+    @ObservationIgnored let desktopWidgetState: WeatherWidgetState
     @ObservationIgnored let updater: SparkleUpdateController
     @ObservationIgnored var showMainWindow: (() -> Void)?
     @ObservationIgnored var showSettingsWindow: (() -> Void)?
@@ -190,11 +199,21 @@ final class AppModel {
     @ObservationIgnored var onMenuBarStateChanged: (() -> Void)?
     @ObservationIgnored var onHoverPreferenceChanged: ((Bool, Double) -> Void)?
     @ObservationIgnored var onStopWidgetOverlay: (() -> Void)?
+    @ObservationIgnored var onDesktopWidgetEnabledChanged: ((Bool) -> Void)?
+    @ObservationIgnored var onDesktopWidgetConfigurationChanged: ((DesktopWidgetConfiguration) -> Void)?
+    @ObservationIgnored var onDesktopWidgetFloatOnTopChanged: ((Bool) -> Void)?
+    @ObservationIgnored var onDesktopWidgetBackdropInvalidated: (() -> Void)?
+    @ObservationIgnored var onResetDesktopWidgetPosition: (() -> Void)?
+    @ObservationIgnored var onScreenParametersChanged: (() -> Void)?
     @ObservationIgnored private var widgetOverlayPreviewAreas: [WidgetRainArea]?
+    @ObservationIgnored private var liveDesktopWidgetRainArea: WidgetRainArea?
 
     @ObservationIgnored private let weatherClient = WeatherClient()
     @ObservationIgnored private let logger = Logger(subsystem: "com.weatherwallpaper.mac", category: "App")
     @ObservationIgnored private lazy var powerMonitor = PowerMonitor { [weak self] in self?.updatePolicy() }
+    @ObservationIgnored private lazy var systemAppearanceMonitor = SystemWidgetAppearanceMonitor { [weak self] snapshot in
+        self?.handleSystemWidgetAppearanceChanged(snapshot)
+    }
     @ObservationIgnored private lazy var desktop = DesktopController(environment: desktopEnvironment) { [weak self] error in
         self?.rendererError = error.localizedDescription
     }
@@ -228,11 +247,28 @@ final class AppModel {
         openOnHover = saved.resolvedOpenOnHover
         hoverOpenDelay = saved.resolvedHoverOpenDelay
         showInDock = saved.resolvedShowInDock
+        let resolvedWidget = saved.resolvedDesktopWidget
+        desktopWidgetConfiguration = resolvedWidget
         let loadedSnapshot = Persistence.loadSnapshot(for: saved.city)
         snapshot = loadedSnapshot
         let initial = SceneState.preview(kind: .partlyCloudy, time: .day)
         previewEnvironment = SceneEnvironment(scene: initial, renderLabel: "Weather preview")
         desktopEnvironment = SceneEnvironment(scene: initial, renderLabel: "Desktop wallpaper")
+        let initialNow = Date()
+        let initialStale = loadedSnapshot?.isStale(at: initialNow) ?? false
+        let initialHours = loadedSnapshot?.hourly.filter { $0.date > initialNow } ?? []
+        desktopWidgetState = WeatherWidgetState(
+            data: WeatherWidgetData.from(
+                snapshot: loadedSnapshot,
+                city: saved.city,
+                upcomingHours: initialHours,
+                isStale: initialStale
+            ),
+            configuration: resolvedWidget,
+            systemAppearance: SystemWidgetAppearanceSnapshot.current(),
+            timeFormat: saved.timeFormat ?? .system
+        )
+        systemWidgetAppearance = desktopWidgetState.systemAppearance
         updater = SparkleUpdateController(
             legacyAutomaticChecksPreference: saved.automaticUpdateChecks,
             includePrereleases: saved.resolvedIncludePrereleaseUpdates
@@ -241,10 +277,9 @@ final class AppModel {
             previewKind = nil
             nextRefresh = loadedSnapshot.effectiveProvider == .openMeteo ? RefreshPolicy.nextRefresh(after: loadedSnapshot) : .distantPast
         }
-        let initialNow = Date()
         now = initialNow
-        isStale = loadedSnapshot?.isStale(at: initialNow) ?? false
-        upcomingHours = loadedSnapshot?.hourly.filter { $0.date > initialNow } ?? []
+        isStale = initialStale
+        upcomingHours = initialHours
         activeAppIconKey = AppIconResolver.resolve(preferences: saved, snapshot: loadedSnapshot, city: saved.city, now: initialNow)
         refreshReferenceScreenMetrics()
         previewEnvironment.onObserverCountChanged = { [weak self] _ in
@@ -277,10 +312,15 @@ final class AppModel {
         started = true
         observeLifecycle()
         powerMonitor.start()
+        systemAppearanceMonitor.setObservesFrontmostApplication(
+            desktopWidgetConfiguration.enabled && desktopWidgetConfiguration.dimmingMode == .automatic
+        )
+        systemAppearanceMonitor.start()
         updatePolicy()
         let solar = updateScenes(immediate: true)
         updateAppIcon(solarOverride: solar)
         syncDesktop()
+        syncDesktopWidgetState()
         startHeartbeat()
         updater.start()
     }
@@ -295,6 +335,7 @@ final class AppModel {
         cacheWriteTask = nil
         updater.stop()
         powerMonitor.stop()
+        systemAppearanceMonitor.stop()
         desktop.stop()
         observerRegistry.removeAll()
         dimFlashingLightsObserver?.invalidate()
@@ -316,6 +357,7 @@ final class AppModel {
         let solar = updateScenes()
         updateAppIcon(solarOverride: solar)
         syncDesktop()
+        syncDesktopWidgetState()
         onMenuBarStateChanged?()
         startHeartbeat()
         refresh()
@@ -325,6 +367,7 @@ final class AppModel {
         guard let city, weatherTask == nil, !sleeping, !sessionInactive else { return }
         isFetching = true
         weatherIssue = nil
+        syncDesktopWidgetState()
         onMenuBarStateChanged?()
         let client = weatherClient
         weatherTask = Task { [weak self] in
@@ -355,6 +398,7 @@ final class AppModel {
             }
             self.isFetching = false
             self.weatherTask = nil
+            self.syncDesktopWidgetState()
             self.onMenuBarStateChanged?()
             if self.started { self.startHeartbeat() }
         }
@@ -463,6 +507,79 @@ final class AppModel {
         onShowInDockChanged?(enabled)
     }
 
+    func setDesktopWidgetConfiguration(_ configuration: DesktopWidgetConfiguration, immediateSave: Bool = true) {
+        let sanitized = configuration.sanitized
+        let previous = desktopWidgetConfiguration
+        guard previous != sanitized else { return }
+        desktopWidgetConfiguration = sanitized
+        preferences.desktopWidget = sanitized
+        preferences.desktopWidgetEnabled = sanitized.enabled
+        preferences.desktopWidgetAnonymizeLocation = sanitized.anonymizeLocation
+        preferences.desktopWidgetFloatOnTop = sanitized.floatOnTop
+        if immediateSave {
+            saveImmediately()
+        } else {
+            scheduleDebouncedSave()
+        }
+        syncDesktopWidgetState()
+        systemAppearanceMonitor.setObservesFrontmostApplication(
+            sanitized.enabled && sanitized.dimmingMode == .automatic
+        )
+        if previous.enabled != sanitized.enabled {
+            onDesktopWidgetEnabledChanged?(sanitized.enabled)
+        }
+        if previous.floatOnTop != sanitized.floatOnTop {
+            onDesktopWidgetFloatOnTopChanged?(sanitized.floatOnTop)
+        }
+        onDesktopWidgetConfigurationChanged?(sanitized)
+        if previous.includeInWidgetRain != sanitized.includeInWidgetRain
+            || previous.enabled != sanitized.enabled {
+            updatePolicy()
+        }
+    }
+
+    func setDesktopWidgetEnabled(_ enabled: Bool) {
+        guard desktopWidgetConfiguration.enabled != enabled else { return }
+        var next = desktopWidgetConfiguration
+        next.enabled = enabled
+        setDesktopWidgetConfiguration(next)
+    }
+
+    func setDesktopWidgetAnonymizeLocation(_ anonymized: Bool) {
+        guard desktopWidgetConfiguration.anonymizeLocation != anonymized else { return }
+        var next = desktopWidgetConfiguration
+        next.anonymizeLocation = anonymized
+        setDesktopWidgetConfiguration(next)
+    }
+
+    func setDesktopWidgetFloatOnTop(_ floatOnTop: Bool) {
+        guard desktopWidgetConfiguration.floatOnTop != floatOnTop else { return }
+        var next = desktopWidgetConfiguration
+        next.floatOnTop = floatOnTop
+        setDesktopWidgetConfiguration(next)
+    }
+
+    func resetDesktopWidgetPosition() {
+        onResetDesktopWidgetPosition?()
+    }
+
+    /// Evaluates the live sky sRGB color rendered directly behind the desktop widget when
+    /// `Weather Wallpaper`'s own desktop sky surface is active; returns `nil` otherwise.
+    func currentDesktopSkyColor(normalizedY: Double) -> WidgetRGBColor? {
+        guard wallpaperActive else { return nil }
+        let scene = desktopEnvironment.scene(at: ProcessInfo.processInfo.systemUptime)
+        return DesktopBackdropColorResolver.liveSkyColor(for: scene, normalizedY: normalizedY)
+    }
+
+    func setLiveDesktopWidgetRainArea(_ area: WidgetRainArea?) {
+        let sanitized = area?.sanitized
+        guard liveDesktopWidgetRainArea != sanitized else { return }
+        liveDesktopWidgetRainArea = sanitized
+        if desktopWidgetConfiguration.includeInWidgetRain {
+            updatePolicy()
+        }
+    }
+
     func setDynamicIconEnabled(_ enabled: Bool) {
         guard !isDynamicIconOverriddenByPreview else { return }
         preferences.dynamicIconEnabled = enabled
@@ -531,6 +648,10 @@ final class AppModel {
         next.notchHaze = notchHaze
         next.hoverOpenDelay = hoverOpenDelay
         next.widgetRainAreas = widgetRainAreas
+        next.desktopWidget = desktopWidgetConfiguration
+        next.desktopWidgetEnabled = desktopWidgetConfiguration.enabled
+        next.desktopWidgetAnonymizeLocation = desktopWidgetConfiguration.anonymizeLocation
+        next.desktopWidgetFloatOnTop = desktopWidgetConfiguration.floatOnTop
         preferences = next
     }
 
@@ -691,6 +812,9 @@ final class AppModel {
             }
         }
         desktopEnvironment.setScene(applied, immediate: immediate)
+        if wallpaperActive {
+            onDesktopWidgetBackdropInvalidated?()
+        }
         return city != nil ? live.solar : nil
     }
 
@@ -709,6 +833,7 @@ final class AppModel {
     }
 
     private func syncDesktop() {
+        let wasActive = wallpaperActive
         let hasSource = preferences.wallpaperSource == .preview || canApplyLive
         if preferences.wallpaperEnabled && hasSource {
             desktop.start()
@@ -716,6 +841,58 @@ final class AppModel {
         } else {
             desktop.stop()
             wallpaperActive = false
+        }
+        if wallpaperActive != wasActive {
+            onDesktopWidgetBackdropInvalidated?()
+        }
+    }
+
+    private func handleSystemWidgetAppearanceChanged(_ snapshot: SystemWidgetAppearanceSnapshot) {
+        guard systemWidgetAppearance != snapshot else { return }
+        let previousResolved = desktopWidgetState.resolvedAppearance
+        systemWidgetAppearance = snapshot
+        syncDesktopWidgetState()
+        if desktopWidgetState.resolvedAppearance != previousResolved {
+            onDesktopWidgetConfigurationChanged?(desktopWidgetConfiguration)
+        }
+    }
+
+    private func syncDesktopWidgetState() {
+        let nextData = WeatherWidgetData.from(
+            snapshot: snapshot,
+            city: city,
+            upcomingHours: upcomingHours,
+            isStale: isStale
+        )
+        let previousKind = desktopWidgetState.data.kind
+        let previousDaylight = desktopWidgetState.data.isDaylight
+        if desktopWidgetState.data != nextData { desktopWidgetState.data = nextData }
+        if desktopWidgetState.configuration != desktopWidgetConfiguration {
+            desktopWidgetState.configuration = desktopWidgetConfiguration
+        }
+        if desktopWidgetState.systemAppearance != systemWidgetAppearance {
+            desktopWidgetState.systemAppearance = systemWidgetAppearance
+        }
+        if desktopWidgetState.timeFormat != timeFormat {
+            desktopWidgetState.timeFormat = timeFormat
+        }
+        if desktopWidgetState.isRefreshing != isFetching {
+            desktopWidgetState.isRefreshing = isFetching
+        }
+        if desktopWidgetState.isLowPower != isLowPower {
+            desktopWidgetState.isLowPower = isLowPower
+        }
+        if desktopWidgetState.isReduceMotion != isReduceMotion {
+            desktopWidgetState.isReduceMotion = isReduceMotion
+        }
+        if desktopWidgetState.isSuspended != isDesktopWidgetSuspended {
+            desktopWidgetState.isSuspended = isDesktopWidgetSuspended
+        }
+        if desktopWidgetState.thermalState != thermalState {
+            desktopWidgetState.thermalState = thermalState
+        }
+        if previousKind != nextData.kind || previousDaylight != nextData.isDaylight {
+            onDesktopWidgetConfigurationChanged?(desktopWidgetConfiguration)
         }
     }
 
@@ -752,12 +929,16 @@ final class AppModel {
                 self.refreshDerivedSnapshotState(at: current)
                 let activeSurface = self.hasActiveRenderSurface
                 if activeSurface {
-                    let solar = self.updateScenes()
+                    // Use immediate solar update for routine 60s clock ticks so we don't trigger
+                    // a 6-second un-cached 30 fps raymarch transition every minute; live solar
+                    // motion (`setSolarMotion`) already interpolates the sun continuously.
+                    let solar = self.updateScenes(immediate: true)
                     self.updateAppIcon(solarOverride: solar)
                 } else {
                     self.updateAppIcon()
                 }
                 if previousStale != self.isStale || previousHours != self.upcomingHours {
+                    self.syncDesktopWidgetState()
                     self.onMenuBarStateChanged?()
                 }
                 if current >= self.nextRefresh { self.refresh() }
@@ -786,6 +967,10 @@ final class AppModel {
         if isOnBattery != onBattery { isOnBattery = onBattery }
         if isReduceMotion != reduceMotion { isReduceMotion = reduceMotion }
         let thermal = ProcessInfo.processInfo.thermalState
+        if thermalState != thermal { thermalState = thermal }
+        let widgetSuspended = sleeping || sessionInactive
+        if isDesktopWidgetSuspended != widgetSuspended { isDesktopWidgetSuspended = widgetSuspended }
+        syncDesktopWidgetState()
         let efficient = preferences.efficientRendering || onBattery || lowPower || thermal == .serious || thermal == .critical
         let screensCount = NSScreen.screens.count
         var policy = RenderPolicy()
@@ -803,7 +988,15 @@ final class AppModel {
         policy.cloudSteps = efficient ? 20 : 48
         policy.meteorSpeed = Float(max(0.25, min(2.5, meteorSpeed)))
         policy.permitsMeteors = preferences.meteorsEnabled ?? true
-        policy.widgetRainAreas = widgetOverlayPreviewAreas ?? widgetRainAreas
+        var resolvedRainAreas = widgetOverlayPreviewAreas ?? widgetRainAreas
+        if !isEditingWidgetOverlay,
+           desktopWidgetConfiguration.enabled,
+           desktopWidgetConfiguration.includeInWidgetRain,
+           let widgetRain = liveDesktopWidgetRainArea,
+           resolvedRainAreas.count < WidgetRainArea.maximumCount {
+            resolvedRainAreas.append(widgetRain)
+        }
+        policy.widgetRainAreas = resolvedRainAreas
         policy.showsWidgetGuide = isEditingWidgetOverlay ? false : showsWidgetGuide
         policy.notchHaze = notchHaze
         desktopEnvironment.setPolicy(policy)
@@ -845,6 +1038,7 @@ final class AppModel {
             $0.refreshReferenceScreenMetrics()
             $0.updatePolicy()
             $0.desktop.reconcileScreensIfRunning()
+            $0.onScreenParametersChanged?()
             $0.wallpaperActive = $0.desktop.isRunning
         }
         observe(workspace, NSWorkspace.accessibilityDisplayOptionsDidChangeNotification) { $0.updatePolicy() }
@@ -868,6 +1062,7 @@ final class AppModel {
             weatherTask?.cancel()
             weatherTask = nil
             isFetching = false
+            syncDesktopWidgetState()
         } else {
             let wakeTime = Date()
             now = wakeTime

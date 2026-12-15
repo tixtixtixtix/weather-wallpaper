@@ -169,6 +169,13 @@ final class WeatherRenderer: NSObject, MTKViewDelegate {
     private var forceNextDraw = true
     private var hasDrawnOnce = false
     private var liveResizeRedrawScheduled = false
+    private let timerBox = RenderTimerBox()
+    private var scheduledTimerFPS = 0
+    private var activeTargetFPS = 30
+
+    var isRenderLoopActive: Bool {
+        timerBox.isActive || (view?.isPaused == false)
+    }
 
     init(view: MTKView, environment: SceneEnvironment, moonlitHaze: Bool = false) throws {
         self.view = view
@@ -227,6 +234,7 @@ final class WeatherRenderer: NSObject, MTKViewDelegate {
     func stop() {
         stopped = true
         liveResizeRedrawScheduled = false
+        cancelRenderTimer()
         view?.isPaused = true
         view?.delegate = nil
         view?.releaseDrawables()
@@ -238,6 +246,19 @@ final class WeatherRenderer: NSObject, MTKViewDelegate {
     private func isSurfaceVisible(_ view: MTKView) -> Bool {
         view.window?.occlusionState.contains(.visible) == true
             && !view.isHiddenOrHasHiddenAncestor
+    }
+
+    private func effectiveMaxFPS(for policy: RenderPolicy, view: MTKView) -> Int {
+        // Throttle non-desktop preview windows when sitting unfocused behind other apps so
+        // an open Main window never duplicates full 30 fps Metal work alongside the desktop.
+        if !moonlitHaze,
+           let window = view.window,
+           window.canBecomeKey,
+           !window.isKeyWindow,
+           !window.isMainWindow {
+            return min(policy.framesPerSecond, 8)
+        }
+        return policy.framesPerSecond
     }
 
     func refreshPolicy() {
@@ -256,11 +277,15 @@ final class WeatherRenderer: NSObject, MTKViewDelegate {
                 || (moonlitHaze && hazeTransition.isTransitioning(at: seconds))
             let interval = Self.targetFrameInterval(scene: scene, policy: policy,
                                                     transitioning: transitioning, meteorActive: meteorSoon)
-            syncDisplayLinkRate(for: interval, policy: policy, view: view)
-        } else if view.preferredFramesPerSecond != policy.framesPerSecond {
-            view.preferredFramesPerSecond = policy.framesPerSecond
+            let linkInterval = meteorSoon ? 0 : interval
+            syncRenderLoop(for: linkInterval, policy: policy, view: view)
+        } else {
+            cancelRenderTimer()
+            if !view.isPaused { view.isPaused = true }
+            if view.preferredFramesPerSecond != policy.framesPerSecond {
+                view.preferredFramesPerSecond = policy.framesPerSecond
+            }
         }
-        view.isPaused = paused
         forceNextDraw = true
         if !policy.suspended && visible && (paused || !hasDrawnOnce) { view.draw() }
         if policy.suspended || !visible {
@@ -270,22 +295,59 @@ final class WeatherRenderer: NSObject, MTKViewDelegate {
         }
     }
 
-    /// Maps adaptive frame interval directly to MTKView's CVDisplayLink cadence so calm skies
-    /// avoid 30 Hz idle CPU wakeups instead of merely early-returning inside `draw(in:)`.
+    /// Maps adaptive frame interval directly to the active cadence (VSync `CVDisplayLink`
+    /// during active precipitation/meteors/transitions, coalesced timer on calm skies).
     nonisolated static func preferredDisplayLinkFPS(for interval: TimeInterval, maxFPS: Int) -> Int {
         guard interval > 0 else { return max(1, maxFPS) }
         return max(1, min(maxFPS, Int((1.0 / interval).rounded())))
     }
 
-    private func syncDisplayLinkRate(for interval: TimeInterval, policy: RenderPolicy, view: MTKView) {
-        let targetFPS = Self.preferredDisplayLinkFPS(for: interval, maxFPS: policy.framesPerSecond)
+    private func syncRenderLoop(for interval: TimeInterval, policy: RenderPolicy, view: MTKView) {
+        let maxFPS = effectiveMaxFPS(for: policy, view: view)
+        let targetFPS = Self.preferredDisplayLinkFPS(for: interval, maxFPS: maxFPS)
+        activeTargetFPS = targetFPS
         if view.preferredFramesPerSecond != targetFPS {
             view.preferredFramesPerSecond = targetFPS
         }
+
+        // Use MTKView's VSync-locked CVDisplayLink when rendering active fast motion
+        // (rain, snow, storms, meteors, transitions) on a focused/desktop surface so falling
+        // precipitation stays silky smooth with zero timer jitter. For calm dry skies and
+        // unfocused previews, pause CVDisplayLink and drive draws from a coalesced timer.
+        let wantsVSyncMotion = interval == 0 && targetFPS >= 15 && maxFPS == policy.framesPerSecond
+        if wantsVSyncMotion {
+            cancelRenderTimer()
+            if view.isPaused {
+                view.isPaused = false
+            }
+            return
+        }
+
+        if !view.isPaused {
+            view.isPaused = true
+        }
+        guard scheduledTimerFPS != targetFPS || !timerBox.isActive else { return }
+        scheduledTimerFPS = targetFPS
+        let period = 1.0 / Double(targetFPS)
+        let leewayMs = max(2, min(20, Int((period * 150.0).rounded())))
+        timerBox.schedule(
+            intervalMilliseconds: max(16, Int((period * 1000.0).rounded())),
+            leewayMilliseconds: leewayMs
+        ) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.stopped, let view = self.view else { return }
+                view.draw()
+            }
+        }
     }
 
-    /// Adaptive pacing keeps precipitation, lightning, meteors, and transitions at full
-    /// rate while skipping redundant GPU frames on calm clear/dry skies.
+    private func cancelRenderTimer() {
+        scheduledTimerFPS = 0
+        timerBox.cancel()
+    }
+
+    /// Adaptive pacing keeps all precipitation (including light drizzle), lightning, meteors,
+    /// and transitions at full rate while throttling calm dry skies cleanly.
     static func targetFrameInterval(scene: SceneState, policy: RenderPolicy,
                                     transitioning: Bool, meteorActive: Bool) -> TimeInterval {
         guard policy.animated, !policy.suspended else { return 0 }
@@ -331,13 +393,20 @@ final class WeatherRenderer: NSObject, MTKViewDelegate {
         let interval = Self.targetFrameInterval(scene: scene, policy: policy,
                                                 transitioning: transitioning, meteorActive: meteor != nil)
         let linkInterval = meteorImminent ? 0 : interval
-        syncDisplayLinkRate(for: linkInterval, policy: policy, view: view)
-        if !forceNextDraw && interval > 0 && now - lastRenderedUptime < interval * 0.92 {
+        if policy.animated && !policy.suspended {
+            syncRenderLoop(for: linkInterval, policy: policy, view: view)
+        }
+        // Only apply a software skip guard when CVDisplayLink is active on a throttled interval;
+        // never drop coalesced timer ticks (whose leeway already paces frames cleanly).
+        if !forceNextDraw && !view.isPaused && interval > 0 && now - lastRenderedUptime < interval * 0.92 {
             return
         }
-        guard inFlight.wait(timeout: .now()) == .success else { return }
+        let useCompletionSemaphore = activeTargetFPS > 15
+        if useCompletionSemaphore {
+            guard inFlight.wait(timeout: .now()) == .success else { return }
+        }
         var committed = false
-        defer { if !committed { inFlight.signal() } }
+        defer { if useCompletionSemaphore && !committed { inFlight.signal() } }
         guard let drawable = view.currentDrawable,
                let buffer = resources.queue.makeCommandBuffer() else { return }
         buffer.label = environment.renderLabel
@@ -352,18 +421,53 @@ final class WeatherRenderer: NSObject, MTKViewDelegate {
             haze = MoonlitHazeUniforms(strength: state.x,expansion: state.y,seconds: seconds)
         }
         compositor.encode(into: drawable.texture, buffer: buffer, uniforms: uniforms, meteor: meteor,
-                           framesPerSecond: policy.framesPerSecond,animated: policy.animated && !policy.suspended,
+                           framesPerSecond: activeTargetFPS,animated: policy.animated && !policy.suspended,
                             widget: widgetCache.uniforms(areas: policy.widgetRainAreas,screenHeight: Float(view.bounds.height),
                                 guide: policy.showsWidgetGuide,animated: policy.animated && !policy.suspended),
                             haze: haze,
                             allowCloudReuse: policy.animated && !policy.suspended && !transitioning)
-        let semaphore = inFlight
-        buffer.addCompletedHandler { _ in semaphore.signal() }
+        if useCompletionSemaphore {
+            let semaphore = inFlight
+            buffer.addCompletedHandler { _ in semaphore.signal() }
+        }
         buffer.present(drawable)
         buffer.commit()
         committed = true
         lastRenderedUptime = now
         forceNextDraw = false
         hasDrawnOnce = true
+    }
+}
+
+/// Holds a coalesced main-queue `DispatchSourceTimer` and guarantees cancellation on `deinit`
+/// so Metal render surfaces never leak active timers or wakeups.
+private final class RenderTimerBox {
+    private var timer: DispatchSourceTimer?
+    var isActive: Bool { timer != nil }
+
+    func schedule(
+        intervalMilliseconds: Int,
+        leewayMilliseconds: Int,
+        handler: @escaping () -> Void
+    ) {
+        cancel()
+        let source = DispatchSource.makeTimerSource(queue: .main)
+        source.schedule(
+            deadline: .now() + .milliseconds(intervalMilliseconds),
+            repeating: .milliseconds(intervalMilliseconds),
+            leeway: .milliseconds(leewayMilliseconds)
+        )
+        source.setEventHandler(handler: handler)
+        timer = source
+        source.resume()
+    }
+
+    func cancel() {
+        timer?.cancel()
+        timer = nil
+    }
+
+    deinit {
+        timer?.cancel()
     }
 }

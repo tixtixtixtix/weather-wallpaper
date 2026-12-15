@@ -71,6 +71,31 @@ public struct HourlyOutlook: Codable, Equatable, Sendable {
     }
 }
 
+public struct DailyOutlook: Codable, Equatable, Sendable {
+    public let date: Date
+    public let kind: WeatherKind
+    public let symbolName: String?
+    public let highCelsius: Double
+    public let lowCelsius: Double
+    public let precipitationChance: Double
+
+    public init(
+        date: Date,
+        kind: WeatherKind,
+        symbolName: String? = nil,
+        highCelsius: Double,
+        lowCelsius: Double,
+        precipitationChance: Double = 0
+    ) {
+        self.date = date
+        self.kind = kind
+        self.symbolName = symbolName
+        self.highCelsius = max(highCelsius, lowCelsius)
+        self.lowCelsius = min(highCelsius, lowCelsius)
+        self.precipitationChance = max(0, min(1, precipitationChance))
+    }
+}
+
 public struct WeatherSnapshot: Codable, Equatable, Sendable {
     public let cityID: String
     public let observedAt: Date
@@ -90,6 +115,9 @@ public struct WeatherSnapshot: Codable, Equatable, Sendable {
     public let provider: WeatherProvider?
     public let cloudLayers: CloudLayerCoverage?
     public let weatherCode: Int?
+    public let dailyHighCelsius: Double?
+    public let dailyLowCelsius: Double?
+    public let daily: [DailyOutlook]?
     public var effectiveProvider: WeatherProvider { provider ?? .appleWeather }
 
     public init(cityID: String, observedAt: Date, fetchedAt: Date, expiresAt: Date,
@@ -97,7 +125,9 @@ public struct WeatherSnapshot: Codable, Equatable, Sendable {
                 temperatureCelsius: Double, cloudCover: Double,
                 precipitationMillimetersPerHour: Double, windMetersPerSecond: Double,
                 windDirectionDegrees: Double, visibilityMeters: Double, hourly: [HourlyOutlook] = [],
-                provider: WeatherProvider? = nil, cloudLayers: CloudLayerCoverage? = nil, weatherCode: Int? = nil) {
+                provider: WeatherProvider? = nil, cloudLayers: CloudLayerCoverage? = nil, weatherCode: Int? = nil,
+                dailyHighCelsius: Double? = nil, dailyLowCelsius: Double? = nil,
+                daily: [DailyOutlook]? = nil) {
         self.cityID = cityID
         self.observedAt = observedAt
         self.fetchedAt = fetchedAt
@@ -115,6 +145,24 @@ public struct WeatherSnapshot: Codable, Equatable, Sendable {
         self.provider = provider
         self.cloudLayers = cloudLayers
         self.weatherCode = weatherCode
+        self.dailyHighCelsius = dailyHighCelsius
+        self.dailyLowCelsius = dailyLowCelsius
+        self.daily = daily
+    }
+
+    /// Resolves the daily high/low temperature range in Celsius, falling back cleanly
+    /// to observed + hourly forecast extremes when older cached snapshots omit daily fields.
+    public var resolvedDailyRangeCelsius: (high: Double, low: Double) {
+        if let high = dailyHighCelsius, let low = dailyLowCelsius,
+           high.isFinite, low.isFinite {
+            let resolvedHigh = max(high, low, temperatureCelsius)
+            let resolvedLow = min(low, high, temperatureCelsius)
+            return (resolvedHigh, resolvedLow)
+        }
+        let samples = [temperatureCelsius] + hourly.map(\.temperatureCelsius)
+        let high = samples.max() ?? temperatureCelsius
+        let low = samples.min() ?? temperatureCelsius
+        return (high, low)
     }
 
     public func isStale(at date: Date) -> Bool {

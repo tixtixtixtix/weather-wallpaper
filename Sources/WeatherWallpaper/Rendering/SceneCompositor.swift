@@ -285,7 +285,7 @@ final class SceneCompositor {
         let now = Double(u.clock.x) + Double(u.viewport.z)
         let then = Double(cached.clock.x) + Double(cached.viewport.z)
         let dt = now - then
-        let interval: Double = (u.weather.w < 0.25 && u.convection.x <= 0.001) ? (1.0 / 12.0) : (1.0 / 15.0)
+        let interval: Double = (u.weather.w < 0.25 && u.convection.x <= 0.001) ? (1.0 / 10.0) : (1.0 / 15.0)
         guard dt > 0, dt < interval * 0.95,
               u.viewport.x == cached.viewport.x, u.viewport.y == cached.viewport.y, u.viewport.w == cached.viewport.w,
               u.rendering == cached.rendering, u.morphology == cached.morphology,

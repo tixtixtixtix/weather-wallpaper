@@ -2026,11 +2026,17 @@ final class RenderingTests: XCTestCase {
         view.isHidden = true
         view.renderer?.refreshPolicy()
         XCTAssertTrue(view.isPaused)
+        XCTAssertFalse(view.renderer?.isRenderLoopActive ?? true)
         XCTAssertEqual(view.preferredFramesPerSecond,30)
         view.isHidden = false
         view.renderer?.refreshPolicy()
-        XCTAssertEqual(view.preferredFramesPerSecond,30)
-        if window.occlusionState.contains(.visible) { XCTAssertFalse(view.isPaused) }
+        XCTAssertTrue(view.isPaused, "MTKView CVDisplayLink should remain paused in favor of the coalesced timer")
+        if window.occlusionState.contains(.visible) {
+            XCTAssertTrue(view.renderer?.isRenderLoopActive == true)
+            XCTAssertEqual(view.preferredFramesPerSecond, 15)
+        } else {
+            XCTAssertEqual(view.preferredFramesPerSecond, 30)
+        }
     }
 
     @MainActor

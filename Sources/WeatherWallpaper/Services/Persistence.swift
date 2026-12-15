@@ -110,6 +110,11 @@ struct Preferences: Codable {
     // `automaticUpdateChecks` is retained only for one-time migration into Sparkle's own UserDefaults.
     var automaticUpdateChecks: Bool?
     var includePrereleaseUpdates: Bool?
+    // Optional floating desktop weather widget preferences; nil keeps defaults.
+    var desktopWidget: DesktopWidgetConfiguration?
+    var desktopWidgetEnabled: Bool?
+    var desktopWidgetAnonymizeLocation: Bool?
+    var desktopWidgetFloatOnTop: Bool?
 
     var resolvedMenuBarStyle: MenuBarStylePreference { menuBarStyle ?? .capsule }
     var resolvedOpenOnHover: Bool { openOnHover ?? false }
@@ -118,6 +123,19 @@ struct Preferences: Codable {
     var resolvedDynamicIconEnabled: Bool { dynamicIconEnabled ?? true }
     var resolvedStaticAppIcon: StaticAppIcon { staticAppIcon ?? .partlyCloudy }
     var resolvedIncludePrereleaseUpdates: Bool { includePrereleaseUpdates ?? false }
+    var resolvedDesktopWidget: DesktopWidgetConfiguration {
+        if let desktopWidget {
+            return desktopWidget.sanitized
+        }
+        var config = DesktopWidgetConfiguration()
+        if let desktopWidgetEnabled { config.enabled = desktopWidgetEnabled }
+        if let desktopWidgetAnonymizeLocation { config.anonymizeLocation = desktopWidgetAnonymizeLocation }
+        if let desktopWidgetFloatOnTop { config.floatOnTop = desktopWidgetFloatOnTop }
+        return config.sanitized
+    }
+    var resolvedDesktopWidgetEnabled: Bool { resolvedDesktopWidget.enabled }
+    var resolvedDesktopWidgetAnonymizeLocation: Bool { resolvedDesktopWidget.anonymizeLocation }
+    var resolvedDesktopWidgetFloatOnTop: Bool { resolvedDesktopWidget.floatOnTop }
     var isPreviewWallpaperApplied: Bool { wallpaperEnabled && wallpaperSource == .preview }
     /// Dynamic app icons are overridden off while a manual preview scene is applied as wallpaper.
     var effectiveDynamicIconEnabled: Bool { !isPreviewWallpaperApplied && resolvedDynamicIconEnabled }

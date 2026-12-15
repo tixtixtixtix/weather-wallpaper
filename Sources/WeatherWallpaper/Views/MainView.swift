@@ -72,6 +72,10 @@ struct MainView: View {
             }
             Menu {
                 if model.wallpaperActive { Button("Remove Wallpaper", action: model.removeWallpaper) }
+                Button(model.desktopWidgetEnabled ? "Hide Desktop Widget" : "Show Desktop Widget") {
+                    model.setDesktopWidgetEnabled(!model.desktopWidgetEnabled)
+                }
+                Divider()
                 Button(model.pendingBackgroundUpdateVersion.map { "Install Update (v\($0))…" } ?? "Check for Updates…") {
                     model.checkForUpdates()
                 }
@@ -375,10 +379,18 @@ enum WeatherFormatting {
                                     numberFormatStyle: .number.precision(.fractionLength(0))))
     }
 
-    static func narrowTemperature(_ celsius: Double) -> String {
-        Measurement(value: celsius, unit: UnitTemperature.celsius)
-            .formatted(.measurement(width: .narrow, usage: .weather, hidesScaleName: true,
-                                    numberFormatStyle: .number.precision(.fractionLength(0))))
+    static func narrowTemperature(_ celsius: Double, unit: DesktopWidgetTemperatureUnit = .system) -> String {
+        switch unit {
+        case .system:
+            return Measurement(value: celsius, unit: UnitTemperature.celsius)
+                .formatted(.measurement(width: .narrow, usage: .weather, hidesScaleName: true,
+                                        numberFormatStyle: .number.precision(.fractionLength(0))))
+        case .celsius:
+            return "\(Int(celsius.rounded()))°"
+        case .fahrenheit:
+            let f = celsius * 9.0 / 5.0 + 32.0
+            return "\(Int(f.rounded()))°"
+        }
     }
 
     static func time(_ date: Date, zone: TimeZone, format: TimeFormatPreference = .system) -> String {
@@ -425,6 +437,38 @@ enum WeatherFormatting {
                 calendar: gregorian
             ).format(date)
         }
+    }
+
+    /// Compact Apple Weather widget hourly label (`1PM`, `14`) matching macOS Weather's Medium/Large columns.
+    static func widgetHour(_ date: Date, zone: TimeZone, format: TimeFormatPreference = .system) -> String {
+        switch format {
+        case .system:
+            var style = Date.FormatStyle.dateTime.hour()
+            style.timeZone = zone
+            return date.formatted(style).replacingOccurrences(of: " ", with: "")
+        case .twelveHour:
+            return Date.VerbatimFormatStyle(
+                format: "\(hour: .defaultDigits(clock: .twelveHour, hourCycle: .oneBased))\(dayPeriod: .standard(.abbreviated))",
+                locale: posixLocale,
+                timeZone: zone,
+                calendar: gregorian
+            ).format(date)
+        case .twentyFourHour:
+            return Date.VerbatimFormatStyle(
+                format: "\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased))",
+                locale: posixLocale,
+                timeZone: zone,
+                calendar: gregorian
+            ).format(date)
+        }
+    }
+
+    /// Short Apple Weather daily label (`Today` for index 0, otherwise localized abbreviated weekday like `Tue`).
+    static func widgetWeekday(_ date: Date, zone: TimeZone, isToday: Bool) -> String {
+        if isToday { return "Today" }
+        var style = Date.FormatStyle.dateTime.weekday(.abbreviated)
+        style.timeZone = zone
+        return date.formatted(style)
     }
 }
 

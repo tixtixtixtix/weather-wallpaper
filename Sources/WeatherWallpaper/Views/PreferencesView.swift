@@ -46,8 +46,15 @@ struct PreferencesView: View {
                 action(id: SettingsWindow.id)
             }
             history.reconcile(widgetAreaCount: model.widgetRainAreas.count)
+            if let requested = SettingsWindowCoordinator.shared.consumeRequestedPane() {
+                history.navigate(to: requested)
+            }
             model.refreshLoginItemStatus()
             focusSidebar()
+        }
+        .onChange(of: SettingsWindowCoordinator.shared.requestedPane) { _, requested in
+            guard let requested = SettingsWindowCoordinator.shared.consumeRequestedPane() ?? requested else { return }
+            history.navigate(to: requested)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
             guard let window = notification.object as? NSWindow,
@@ -89,6 +96,8 @@ struct PreferencesView: View {
                 SettingsSidebarRow(pane: .playback).tag(SettingsPane.playback)
                 SettingsSidebarRow(pane: .sky).tag(SettingsPane.sky)
                 SettingsSidebarRow(pane: .notchHaze).tag(SettingsPane.notchHaze)
+                SettingsSidebarRow(pane: .desktopWidget, dimmed: !model.desktopWidgetEnabled)
+                    .tag(SettingsPane.desktopWidget)
             }
             Section("Widget Rain") {
                 if model.widgetRainAreas.isEmpty {
@@ -151,7 +160,7 @@ struct PreferencesView: View {
         Form {
             switch history.current {
             case .general:
-                GeneralSettingsPane(model: model)
+                GeneralSettingsPane(model: model, onOpenDesktopWidget: { history.navigate(to: .desktopWidget) })
             case .weather:
                 WeatherSettingsPane(model: model, citySheetPresented: $citySheetPresented)
             case .playback:
@@ -160,6 +169,8 @@ struct PreferencesView: View {
                 SkySettingsPane(model: model)
             case .notchHaze:
                 NotchHazeSettingsPane(model: model)
+            case .desktopWidget:
+                DesktopWidgetSettingsPane(model: model)
             case .widgetRain:
                 WidgetRainEmptyPane(
                     model: model,
@@ -352,6 +363,7 @@ private enum SettingsFormatting {
 
 private struct GeneralSettingsPane: View {
     let model: AppModel
+    var onOpenDesktopWidget: () -> Void = {}
 
     var body: some View {
         SettingsPageHeader(pane: .general)
@@ -521,6 +533,21 @@ private struct GeneralSettingsPane: View {
                 SettingsRowLabel(title: "Live wallpaper", systemImage: "desktopcomputer")
             }
             .help("Apply live weather or a preview scene from the Weather Wallpaper window or menu bar.")
+
+            LabeledContent {
+                HStack(spacing: 10) {
+                    Text(model.desktopWidgetEnabled
+                         ? "\(model.desktopWidgetConfiguration.size.title) · \(model.desktopWidgetConfiguration.theme.title)"
+                         : "Off")
+                        .foregroundStyle(.secondary)
+                    Button("Customize…", action: onOpenDesktopWidget)
+                        .pillButton()
+                        .controlSize(.small)
+                }
+            } label: {
+                SettingsRowLabel(title: "Desktop widget", systemImage: "macwindow.on.rectangle")
+            }
+            .help("Configure the floating desktop weather widget’s theme, size, snapping, and privacy dust redaction.")
         }
 
         Section("Time") {
@@ -920,6 +947,428 @@ private struct NotchHazeSettingsPane: View {
             .disabled(!model.notchHaze.enabled)
             .help("Controls brightness of the nighttime moonlit mist.")
         }
+    }
+}
+
+private struct DesktopWidgetSettingsPane: View {
+    let model: AppModel
+    @Environment(\.controlActiveState) private var controlActiveState
+
+    private var config: DesktopWidgetConfiguration { model.desktopWidgetConfiguration }
+
+    private func update(_ mutate: (inout DesktopWidgetConfiguration) -> Void, immediate: Bool = true) {
+        var next = config
+        mutate(&next)
+        model.setDesktopWidgetConfiguration(next, immediateSave: immediate)
+    }
+
+    private var resolvedAppearance: ResolvedWidgetAppearance {
+        let previewBackdrop = model.desktopWidgetState.data.isDaylight
+            ? WidgetRGBColor(red: 0.28, green: 0.48, blue: 0.72)
+            : WidgetRGBColor(red: 0.11, green: 0.16, blue: 0.29)
+        return ResolvedWidgetAppearance.resolve(
+            configuration: config,
+            system: model.systemWidgetAppearance,
+            isHovered: false,
+            backdropColor: previewBackdrop
+        )
+    }
+
+    private var showsClearTonePicker: Bool {
+        switch config.theme {
+        case .clear, .tinted:
+            return true
+        case .matchSystem:
+            switch model.systemWidgetAppearance.detectedStyle {
+            case .clear, .tinted: return true
+            case .standard, .dark: return false
+            }
+        case .weather, .dark, .darkTinted:
+            return false
+        }
+    }
+
+    private var showsTintControls: Bool {
+        if config.theme == .tinted || config.theme == .darkTinted { return true }
+        if config.theme == .matchSystem, case .tinted = model.systemWidgetAppearance.detectedStyle {
+            return true
+        }
+        return false
+    }
+
+    private var showsIntensitySlider: Bool {
+        switch resolvedAppearance.surfaceMode {
+        case .weather, .dark:
+            return true
+        case .tinted:
+            return true
+        case .clear:
+            return false
+        }
+    }
+
+    private var customTintColorBinding: Binding<Color> {
+        Binding(
+            get: { config.customTintColor.swiftUIColor },
+            set: { newColor in
+                let nsColor = NSColor(newColor)
+                if let rgb = WidgetRGBColor(nsColor: nsColor) {
+                    update({
+                        $0.useSystemTintColor = false
+                        $0.customTintColor = rgb
+                    }, immediate: false)
+                }
+            }
+        )
+    }
+
+    var body: some View {
+        SettingsPageHeader(pane: .desktopWidget, dimmed: !config.enabled)
+
+        Section {
+            livePreviewCard
+        }
+
+        Section("Widget & Placement") {
+            Toggle(isOn: Binding(
+                get: { config.enabled },
+                set: { enabled in update { $0.enabled = enabled } }
+            )) {
+                SettingsRowLabel(title: "Show desktop widget", systemImage: "macwindow.on.rectangle")
+            }
+            .help("Display the floating weather widget on your desktop.")
+
+            LabeledContent {
+                Picker("Size", selection: Binding(
+                    get: { config.size },
+                    set: { size in update { $0.size = size } }
+                )) {
+                    ForEach(DesktopWidgetSize.allCases) { Text($0.title).tag($0) }
+                }
+                .labelsHidden()
+                .nativeLiquidGlassTabs()
+                .fixedSize()
+            } label: {
+                SettingsRowLabel(title: "Size", systemImage: "aspectratio")
+            }
+            .disabled(!config.enabled)
+            .help("Matches standard macOS desktop widget dimensions (\(config.size.dimensionLabel) pt).")
+
+            Toggle(isOn: Binding(
+                get: { config.floatOnTop },
+                set: { value in update { $0.floatOnTop = value } }
+            )) {
+                SettingsRowLabel(title: "Float on top", systemImage: "pin")
+            }
+            .disabled(!config.enabled)
+            .help("Keep the widget above normal app windows. When off, it sits on the desktop behind app windows like native macOS widgets.")
+
+            Toggle(isOn: Binding(
+                get: { config.snapToGrid },
+                set: { value in update { $0.snapToGrid = value } }
+            )) {
+                SettingsRowLabel(title: "Snap to grid & widgets", systemImage: "grid")
+            }
+            .disabled(!config.enabled || config.lockPosition)
+            .help("Magnetically align with screen margins, the desktop widget grid, and native macOS widgets while dragging. Hold Option (⌥) while dragging to bypass temporarily.")
+
+            Toggle(isOn: Binding(
+                get: { config.lockPosition },
+                set: { value in update { $0.lockPosition = value } }
+            )) {
+                SettingsRowLabel(title: "Lock position", systemImage: "lock")
+            }
+            .disabled(!config.enabled)
+            .help("Prevent accidental dragging once the widget is placed where you want it.")
+
+            Toggle(isOn: Binding(
+                get: { config.includeInWidgetRain },
+                set: { value in update { $0.includeInWidgetRain = value } }
+            )) {
+                SettingsRowLabel(title: "Splash rain on this widget", systemImage: "cloud.rain")
+            }
+            .disabled(!config.enabled)
+            .help("Automatically feed this widget’s position into the live wallpaper’s Widget Rain effect.")
+
+            LabeledContent {
+                Button("Reset Position", action: model.resetDesktopWidgetPosition)
+                    .pillButton()
+                    .controlSize(.small)
+            } label: {
+                SettingsRowLabel(title: "Position", systemImage: "arrow.counterclockwise")
+            }
+            .disabled(!config.enabled)
+            .help("Move the widget back to the default top-right desktop slot.")
+        }
+
+        Section("Appearance") {
+            LabeledContent {
+                Picker("Theme", selection: Binding(
+                    get: { config.theme },
+                    set: { theme in update { $0.theme = theme } }
+                )) {
+                    ForEach(DesktopWidgetThemePreference.allCases) { Text($0.title).tag($0) }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .fixedSize()
+            } label: {
+                SettingsRowLabel(title: "Widget theme", systemImage: "paintbrush")
+            }
+            .disabled(!config.enabled)
+            .help(config.theme == .matchSystem
+                  ? "Following macOS System Settings → Appearance (\(model.systemWidgetAppearance.detectedStyle.summaryTitle))."
+                  : "Override macOS’s system widget style with Default, Dark, Clear Liquid Glass, Tinted, or Dark Tinted glass.")
+
+            if showsClearTonePicker {
+                LabeledContent {
+                    Picker("Glass tone", selection: Binding(
+                        get: { config.clearTone },
+                        set: { tone in update { $0.clearTone = tone } }
+                    )) {
+                        ForEach(DesktopWidgetClearTone.allCases) { Text($0.title).tag($0) }
+                    }
+                    .labelsHidden()
+                    .nativeLiquidGlassTabs()
+                    .fixedSize()
+                } label: {
+                    SettingsRowLabel(title: "Glass tone", systemImage: "circle.lefthalf.filled")
+                }
+                .disabled(!config.enabled)
+                .help("Choose Light, Dark, or Automatic for Clear and Tinted glass styles.")
+            }
+
+            if showsTintControls {
+                Toggle(isOn: Binding(
+                    get: { config.useSystemTintColor },
+                    set: { value in update { $0.useSystemTintColor = value } }
+                )) {
+                    SettingsRowLabel(title: "Use macOS tint color", systemImage: "eyedropper")
+                }
+                .disabled(!config.enabled)
+                .help("Follow your chosen macOS accent or icon tint color from System Settings.")
+
+                if !config.useSystemTintColor {
+                    LabeledContent {
+                        ColorPicker("Tint color", selection: customTintColorBinding, supportsOpacity: false)
+                            .labelsHidden()
+                    } label: {
+                        SettingsRowLabel(title: "Custom tint", systemImage: "paintbrush")
+                    }
+                    .padding(.leading, 18)
+                    .disabled(!config.enabled)
+                }
+            }
+
+            LabeledContent {
+                Picker("Dim when inactive", selection: Binding(
+                    get: { config.dimmingMode },
+                    set: { mode in update { $0.dimmingMode = mode } }
+                )) {
+                    ForEach(DesktopWidgetDimmingMode.allCases) { Text($0.title).tag($0) }
+                }
+                .labelsHidden()
+                .nativeLiquidGlassTabs()
+                .fixedSize()
+            } label: {
+                SettingsRowLabel(title: "Dim on desktop", systemImage: "moon.stars")
+            }
+            .disabled(!config.enabled)
+            .help("Matches macOS’s ‘Dim widgets on desktop’ behavior by softening colors to monochrome when another app is active.")
+
+            LabeledContent {
+                Picker("Weather icons", selection: Binding(
+                    get: { config.iconStyle },
+                    set: { style in update { $0.iconStyle = style } }
+                )) {
+                    ForEach(DesktopWidgetIconStyle.allCases) { Text($0.title).tag($0) }
+                }
+                .labelsHidden()
+                .nativeLiquidGlassTabs()
+                .fixedSize()
+            } label: {
+                SettingsRowLabel(title: "Weather icons", systemImage: "sun.max")
+            }
+            .disabled(!config.enabled)
+            .help("Auto uses multicolor symbols on Default/Dark themes and monochrome symbols on Clear/Tinted glass.")
+
+            if showsIntensitySlider {
+                LabeledContent {
+                    HStack(spacing: 8) {
+                        Slider(
+                            value: Binding(
+                                get: { config.tintIntensity },
+                                set: { value in update({ $0.tintIntensity = value }, immediate: false) }
+                            ),
+                            in: 0.25...1.0,
+                            step: 0.05
+                        )
+                        .frame(maxWidth: 180)
+                        SettingsValueText(SettingsFormatting.percent(config.tintIntensity))
+                    }
+                } label: {
+                    SettingsRowLabel(title: "Surface tint", systemImage: "slider.horizontal.3")
+                }
+                .disabled(!config.enabled)
+                .help("Adjust how much weather or tint color blends over the desktop glass.")
+            }
+        }
+        .animation(.easeInOut(duration: 0.18), value: config.theme)
+        .animation(.easeInOut(duration: 0.18), value: config.useSystemTintColor)
+
+        Section("Privacy & Dust Redaction") {
+            Toggle(isOn: Binding(
+                get: { config.anonymizeLocation },
+                set: { value in update { $0.anonymizeLocation = value } }
+            )) {
+                SettingsRowLabel(title: "Anonymize location", systemImage: "eye.slash")
+            }
+            .disabled(!config.enabled)
+            .help("Replaces the city name with live dust particles without rendering text underneath. Turning this off reassembles each letter in reading order (LTR or RTL).")
+
+            if config.anonymizeLocation {
+                Toggle(isOn: Binding(
+                    get: { config.revealLocationOnHover },
+                    set: { value in update { $0.revealLocationOnHover = value } }
+                )) {
+                    SettingsRowLabel(title: "Peek on hover", systemImage: "cursorarrow.motionlines")
+                }
+                .padding(.leading, 18)
+                .disabled(!config.enabled)
+                .help("Reassemble and reveal the city name while pointing at the widget, returning to dust when you move away.")
+
+                LabeledContent {
+                    Picker("Dust density", selection: Binding(
+                        get: { config.dustDensity },
+                        set: { density in update { $0.dustDensity = density } }
+                    )) {
+                        ForEach(DesktopWidgetDustDensity.allCases) { Text($0.title).tag($0) }
+                    }
+                    .labelsHidden()
+                    .nativeLiquidGlassTabs()
+                    .fixedSize()
+                } label: {
+                    SettingsRowLabel(title: "Dust density", systemImage: "sparkles")
+                }
+                .padding(.leading, 18)
+                .disabled(!config.enabled)
+            }
+
+            Toggle(isOn: Binding(
+                get: { config.hideFromScreenCapture },
+                set: { value in update { $0.hideFromScreenCapture = value } }
+            )) {
+                SettingsRowLabel(title: "Hide from screen capture", systemImage: "video.slash")
+            }
+            .disabled(!config.enabled)
+            .help("Excludes the widget window from screenshots and screen recordings entirely.")
+        }
+        .animation(.easeInOut(duration: 0.18), value: config.anonymizeLocation)
+
+        Section("Data & Interaction") {
+            LabeledContent {
+                Picker("Temperature units", selection: Binding(
+                    get: { config.temperatureUnit },
+                    set: { unit in update { $0.temperatureUnit = unit } }
+                )) {
+                    ForEach(DesktopWidgetTemperatureUnit.allCases) { Text($0.title).tag($0) }
+                }
+                .labelsHidden()
+                .nativeLiquidGlassTabs()
+                .fixedSize()
+            } label: {
+                SettingsRowLabel(title: "Temperature units", systemImage: "thermometer.medium")
+            }
+            .disabled(!config.enabled)
+
+            LabeledContent {
+                Picker("Double-click", selection: Binding(
+                    get: { config.doubleClickAction },
+                    set: { action in update { $0.doubleClickAction = action } }
+                )) {
+                    ForEach(DesktopWidgetDoubleClickAction.allCases) { Text($0.title).tag($0) }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .fixedSize()
+            } label: {
+                SettingsRowLabel(title: "Double-click action", systemImage: "hand.tap")
+            }
+            .disabled(!config.enabled)
+        }
+    }
+
+    private var livePreviewCard: some View {
+        let previewData = model.desktopWidgetState.data
+        let scale: CGFloat = config.size == .large ? 0.68 : 1.0
+        let cardSize = config.size.cardSize
+        let scaledHeight = cardSize.height * scale
+
+        return VStack(spacing: 10) {
+            ZStack {
+                LinearGradient(
+                    colors: previewData.isDaylight
+                        ? [Color(red: 0.16, green: 0.34, blue: 0.62), Color(red: 0.42, green: 0.61, blue: 0.80)]
+                        : [Color(red: 0.06, green: 0.09, blue: 0.20), Color(red: 0.16, green: 0.22, blue: 0.38)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+
+                // Soft atmospheric glow behind the widget so Clear/Tinted Liquid Glass reads vividly.
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [
+                                Color(red: 0.98, green: 0.86, blue: 0.62).opacity(previewData.isDaylight ? 0.38 : 0.16),
+                                Color.clear
+                            ],
+                            center: .center,
+                            startRadius: 8,
+                            endRadius: 110
+                        )
+                    )
+                    .frame(width: 220, height: 220)
+                    .offset(x: -70, y: -44)
+
+                WeatherWidgetView(
+                    data: previewData,
+                    anonymizeLocation: config.anonymizeLocation,
+                    dustCadence: (controlActiveState != .key || model.isReduceMotion)
+                        ? .paused
+                        : (model.isLowPower ? .throttled(fps: 10) : .active(fps: 30)),
+                    size: config.size,
+                    appearance: resolvedAppearance,
+                    dustDensity: config.dustDensity,
+                    temperatureUnit: config.temperatureUnit,
+                    timeFormat: model.timeFormat,
+                    isRefreshing: model.isFetching,
+                    reduceMotion: model.isReduceMotion,
+                    hostedInNativeGlass: false
+                )
+                .scaleEffect(scale)
+                .frame(width: cardSize.width * scale, height: scaledHeight)
+                .opacity(config.enabled ? 1.0 : 0.45)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: max(196, scaledHeight + 36))
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+            HStack {
+                Text(config.theme == .matchSystem
+                     ? "Matching macOS: \(model.systemWidgetAppearance.detectedStyle.summaryTitle)"
+                     : "\(config.size.title) · \(config.theme.title)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button(config.anonymizeLocation ? "Reveal Location" : "Anonymize Location") {
+                    update { $0.anonymizeLocation.toggle() }
+                }
+                .pillButton()
+                .controlSize(.small)
+                .disabled(!config.enabled)
+            }
+        }
+        .padding(.vertical, 4)
     }
 }
 

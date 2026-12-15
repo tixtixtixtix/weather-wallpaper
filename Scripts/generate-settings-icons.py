@@ -244,6 +244,21 @@ def about_svg() -> str:
     return wrap_svg(defs, body)
 
 
+def desktop_widget_card_svg() -> str:
+    body = """  <rect x="206" y="206" width="612" height="612" rx="146" ry="146" fill="#FFFFFF"/>"""
+    return wrap_svg("", body)
+
+
+def desktop_widget_sun_svg() -> str:
+    body = """  <circle cx="386" cy="410" r="88" fill="#FFFFFF"/>"""
+    return wrap_svg("", body)
+
+
+def desktop_widget_cloud_svg() -> str:
+    body = """  <path d="M 392 652 L 642 652 C 700 652 744 608 744 553 C 744 501 704 459 652 455 C 636 403 588 366 531 366 C 465 366 411 416 404 480 C 360 486 326 523 326 567 C 326 614 355 652 392 652 Z" fill="#FFFFFF"/>"""
+    return wrap_svg("", body)
+
+
 def make_group(
     name: str,
     svg_filename: str,
@@ -292,6 +307,12 @@ ICON_SPECS = {
     ],
     "SettingsNotchHaze": [
         ("Glyph", "01-glyph.svg", notch_haze_svg, gradient_fill("#C4A8FF", "#7652FF"), 0.45),
+    ],
+    "SettingsDesktopWidget": [
+        # Frontmost group first in Icon Composer z-order
+        ("Cloud", "01-cloud.svg", desktop_widget_cloud_svg, gradient_fill("#FFFFFF", "#DCEEFF"), 0.24),
+        ("Sun", "02-sun.svg", desktop_widget_sun_svg, gradient_fill("#FFE27A", "#FF9A2E"), 0.22),
+        ("Card", "03-card.svg", desktop_widget_card_svg, gradient_fill("#53B8FF", "#1E66F5"), 0.46),
     ],
     "SettingsWidgetRain": [
         ("Glyph", "01-glyph.svg", widget_rain_svg, gradient_fill("#5AF2E0", "#0EA8B8"), 0.45),

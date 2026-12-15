@@ -91,11 +91,13 @@ actor WeatherClient {
             URLQueryItem(name: "longitude", value: String(city.longitude)),
             URLQueryItem(name: "current", value: "temperature_2m,precipitation,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,visibility,is_day" + layers),
             URLQueryItem(name: "hourly", value: "temperature_2m,precipitation_probability,weather_code,is_day" + layers),
+            URLQueryItem(name: "daily", value: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"),
             URLQueryItem(name: "temperature_unit", value: "celsius"),
             URLQueryItem(name: "wind_speed_unit", value: "ms"),
             URLQueryItem(name: "precipitation_unit", value: "mm"),
             URLQueryItem(name: "timeformat", value: "unixtime"),
             URLQueryItem(name: "timezone", value: "GMT"),
+            URLQueryItem(name: "forecast_days", value: "6"),
             URLQueryItem(name: "forecast_hours", value: "7"),
             URLQueryItem(name: "past_hours", value: "1")
         ]
@@ -205,6 +207,8 @@ actor WeatherClient {
         }
         let defaultVisibility: Double = code.kind == .fog ? 1000 : 10_000
         let safeVisibility = min(100_000, max(0, current.visibility ?? defaultVisibility))
+        let dailyRange = response.daily?.validatedRange(for: currentDate, in: city.timeZone)
+        let dailyForecast = response.daily?.validatedOutlooks(startingAt: currentDate, in: city.timeZone, limit: 5)
         return WeatherSnapshot(
             cityID: city.id, observedAt: currentDate, fetchedAt: now,
             expiresAt: now.addingTimeInterval(15 * 60), kind: code.kind,
@@ -214,7 +218,9 @@ actor WeatherClient {
             precipitationMillimetersPerHour: precipitationRate,
             windMetersPerSecond: max(0, current.wind_speed_10m), windDirectionDegrees: current.wind_direction_10m,
             visibilityMeters: safeVisibility,
-            hourly: outlook, provider: .openMeteo, cloudLayers: cloudLayers, weatherCode: current.weather_code
+            hourly: outlook, provider: .openMeteo, cloudLayers: cloudLayers, weatherCode: current.weather_code,
+            dailyHighCelsius: dailyRange?.high, dailyLowCelsius: dailyRange?.low,
+            daily: dailyForecast?.isEmpty == false ? dailyForecast : nil
         )
     }
 }
@@ -252,6 +258,114 @@ private final class WeatherSessionDelegate: NSObject, URLSessionTaskDelegate, @u
 private struct ForecastResponse: Decodable {
     let current: Current
     let hourly: Hourly
+    let daily: Daily?
+
+    private enum CodingKeys: String, CodingKey {
+        case current, hourly, daily
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        current = try c.decode(Current.self, forKey: .current)
+        hourly = try c.decode(Hourly.self, forKey: .hourly)
+        // Daily extremes decode lossily so malformed optional fields never break core weather.
+        daily = try? c.decodeIfPresent(Daily.self, forKey: .daily)
+    }
+
+    struct Daily: Decodable {
+        let time: [Double]?
+        let weather_code: [Int?]?
+        let temperature_2m_max: [Double?]?
+        let temperature_2m_min: [Double?]?
+        let precipitation_probability_max: [Double?]?
+
+        private enum CodingKeys: String, CodingKey {
+            case time, weather_code, temperature_2m_max, temperature_2m_min, precipitation_probability_max
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            time = try? c.decodeIfPresent([Double].self, forKey: .time)
+            weather_code = try? c.decodeIfPresent([Int?].self, forKey: .weather_code)
+            temperature_2m_max = try? c.decodeIfPresent([Double?].self, forKey: .temperature_2m_max)
+            temperature_2m_min = try? c.decodeIfPresent([Double?].self, forKey: .temperature_2m_min)
+            precipitation_probability_max = try? c.decodeIfPresent([Double?].self, forKey: .precipitation_probability_max)
+        }
+
+        private func matchingStartIndex(for currentDate: Date, in timeZone: TimeZone, count: Int) -> Int {
+            guard let times = time, times.count >= count else { return 0 }
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = timeZone
+            let targetDay = calendar.dateComponents([.year, .month, .day], from: currentDate)
+            for idx in 0..<count where times[idx].isFinite && abs(times[idx]) < 1e12 {
+                // Open-Meteo daily timestamps mark 00:00 of the requested day; offset +12h
+                // avoids boundary skew when matching against the city's local calendar day.
+                let midday = Date(timeIntervalSince1970: times[idx] + 12 * 3600)
+                let day = calendar.dateComponents([.year, .month, .day], from: midday)
+                if day == targetDay {
+                    return idx
+                }
+            }
+            return 0
+        }
+
+        func validatedRange(for currentDate: Date, in timeZone: TimeZone) -> (high: Double, low: Double)? {
+            guard let maxValues = temperature_2m_max, let minValues = temperature_2m_min else {
+                return nil
+            }
+            let count = min(maxValues.count, minValues.count)
+            guard count > 0 else { return nil }
+
+            let targetIndex = matchingStartIndex(for: currentDate, in: timeZone, count: count)
+            guard let rawHigh = maxValues[targetIndex],
+                  let rawLow = minValues[targetIndex],
+                  rawHigh.isFinite, (-120...100).contains(rawHigh),
+                  rawLow.isFinite, (-120...100).contains(rawLow) else {
+                return nil
+            }
+            return (max(rawHigh, rawLow), min(rawHigh, rawLow))
+        }
+
+        func validatedOutlooks(startingAt currentDate: Date, in timeZone: TimeZone, limit: Int) -> [DailyOutlook] {
+            guard let maxValues = temperature_2m_max, let minValues = temperature_2m_min else {
+                return []
+            }
+            let count = min(maxValues.count, minValues.count)
+            guard count > 0, limit > 0 else { return [] }
+
+            let startIndex = matchingStartIndex(for: currentDate, in: timeZone, count: count)
+            var outlooks: [DailyOutlook] = []
+            outlooks.reserveCapacity(min(limit, count - startIndex))
+
+            for idx in startIndex..<count where outlooks.count < limit {
+                guard let rawHigh = maxValues[idx],
+                      let rawLow = minValues[idx],
+                      rawHigh.isFinite, (-120...100).contains(rawHigh),
+                      rawLow.isFinite, (-120...100).contains(rawLow) else {
+                    continue
+                }
+                let dayDate: Date
+                if let times = time, times.indices.contains(idx), times[idx].isFinite, abs(times[idx]) < 1e12 {
+                    dayDate = Date(timeIntervalSince1970: times[idx] + 12 * 3600)
+                } else {
+                    dayDate = currentDate.addingTimeInterval(Double(idx - startIndex) * 86_400)
+                }
+                let rawCode = (weather_code?.indices.contains(idx) == true ? weather_code?[idx] : nil) ?? 2
+                let condition = WeatherCode(rawCode)
+                let rawPrecip = (precipitation_probability_max?.indices.contains(idx) == true ? precipitation_probability_max?[idx] : nil) ?? 0
+                let precipChance = rawPrecip.isFinite ? max(0, min(1, rawPrecip / 100)) : 0
+                outlooks.append(DailyOutlook(
+                    date: dayDate,
+                    kind: condition.kind,
+                    symbolName: condition.symbol(isDaylight: true),
+                    highCelsius: rawHigh,
+                    lowCelsius: rawLow,
+                    precipitationChance: precipChance
+                ))
+            }
+            return outlooks
+        }
+    }
 
     struct Current: Decodable {
         let time: Double

@@ -85,7 +85,7 @@ final class WindowTests: XCTestCase {
 
     func testSettingsPaneSymbolsAndGeneralGearIconExist() {
         XCTAssertEqual(SettingsPane.general.systemImage, "gear")
-        let panes: [SettingsPane] = [.general, .weather, .playback, .sky, .notchHaze, .widgetRain, .widgetArea(0), .about]
+        let panes: [SettingsPane] = [.general, .weather, .playback, .sky, .notchHaze, .desktopWidget, .widgetRain, .widgetArea(0), .about]
         for pane in panes {
             XCTAssertFalse(pane.iconAssetName.isEmpty, "Missing icon asset name for \(pane.title)")
             XCTAssertNotNil(NSImage(systemSymbolName: pane.systemImage, accessibilityDescription: nil),
@@ -96,6 +96,9 @@ final class WindowTests: XCTestCase {
             "arrow.up.forward.app", "exclamationmark.triangle", "xmark.octagon",
             "menubar.rectangle", "cursorarrow.motionlines", "timer", "dock.rectangle", "clock",
             "square.stack", "display", "display.2", "desktopcomputer",
+            "macwindow.on.rectangle", "rectangle.on.rectangle", "eye.slash", "pin",
+            "aspectratio", "lock", "cloud.rain", "arrow.counterclockwise",
+            "paintbrush", "eyedropper", "slider.horizontal.3", "video.slash", "hand.tap",
             "mappin.and.ellipse", "globe", "cloud.sun", "thermometer.medium",
             "clock.arrow.circlepath", "cloud.fill", "moonphase.waxing.gibbous",
             "arrow.up.right", "safari",
@@ -282,6 +285,10 @@ final class WindowTests: XCTestCase {
         XCTAssertEqual(WeatherRenderer.targetFrameInterval(scene: .preview(kind: .partlyCloudy, time: .day), policy: policy,
                                                            transitioning: false, meteorActive: false), 1.0 / 15.0, accuracy: 0.0001)
         XCTAssertEqual(WeatherRenderer.targetFrameInterval(scene: .preview(kind: .rain, time: .day), policy: policy,
+                                                           transitioning: false, meteorActive: false), 0)
+        var lightDrizzle = SceneState.preview(kind: .rain, time: .day)
+        lightDrizzle.rain = 0.16
+        XCTAssertEqual(WeatherRenderer.targetFrameInterval(scene: lightDrizzle, policy: policy,
                                                            transitioning: false, meteorActive: false), 0)
         XCTAssertEqual(WeatherRenderer.targetFrameInterval(scene: .preview(kind: .snow, time: .night), policy: policy,
                                                            transitioning: false, meteorActive: false), 0)
@@ -678,8 +685,12 @@ final class WindowTests: XCTestCase {
             quit: { quitCalls += 1 }
         )
 
-        let activeMenu = controller.makeContextMenu(wallpaperActive: true, canResumeWallpaper: true)
-        XCTAssertEqual(activeMenu.items.count, 7)
+        let activeMenu = controller.makeContextMenu(
+            wallpaperActive: true,
+            canResumeWallpaper: true,
+            desktopWidgetEnabled: true
+        )
+        XCTAssertEqual(activeMenu.items.count, 8)
         XCTAssertEqual(activeMenu.items[0].title, "Open Weather Wallpaper")
         XCTAssertEqual(activeMenu.items[0].keyEquivalent, "0")
         XCTAssertEqual(activeMenu.items[0].keyEquivalentModifierMask, [.command])
@@ -689,20 +700,28 @@ final class WindowTests: XCTestCase {
         XCTAssertTrue(activeMenu.items[2].isSeparatorItem)
         XCTAssertEqual(activeMenu.items[3].title, "Remove Wallpaper")
         XCTAssertTrue(activeMenu.items[3].isEnabled)
-        XCTAssertEqual(activeMenu.items[4].title, "Check for Updates…")
+        XCTAssertEqual(activeMenu.items[4].title, "Hide Desktop Widget")
         XCTAssertTrue(activeMenu.items[4].isEnabled)
-        XCTAssertTrue(activeMenu.items[5].isSeparatorItem)
-        XCTAssertEqual(activeMenu.items[6].title, "Quit Weather Wallpaper")
-        XCTAssertEqual(activeMenu.items[6].keyEquivalent, "q")
-        XCTAssertEqual(activeMenu.items[6].keyEquivalentModifierMask, [.command])
-        for index in [0, 1, 3, 4, 6] {
+        XCTAssertEqual(activeMenu.items[5].title, "Check for Updates…")
+        XCTAssertTrue(activeMenu.items[5].isEnabled)
+        XCTAssertTrue(activeMenu.items[6].isSeparatorItem)
+        XCTAssertEqual(activeMenu.items[7].title, "Quit Weather Wallpaper")
+        XCTAssertEqual(activeMenu.items[7].keyEquivalent, "q")
+        XCTAssertEqual(activeMenu.items[7].keyEquivalentModifierMask, [.command])
+        for index in [0, 1, 3, 4, 5, 7] {
             XCTAssertNil(activeMenu.items[index].image)
         }
 
-        let inactiveEnabledMenu = controller.makeContextMenu(wallpaperActive: false, canResumeWallpaper: true)
+        let inactiveEnabledMenu = controller.makeContextMenu(
+            wallpaperActive: false,
+            canResumeWallpaper: true,
+            desktopWidgetEnabled: false
+        )
         XCTAssertEqual(inactiveEnabledMenu.items[3].title, "Resume Wallpaper")
         XCTAssertTrue(inactiveEnabledMenu.items[3].isEnabled)
         XCTAssertNil(inactiveEnabledMenu.items[3].image)
+        XCTAssertEqual(inactiveEnabledMenu.items[4].title, "Show Desktop Widget")
+        XCTAssertTrue(inactiveEnabledMenu.items[4].isEnabled)
 
         let inactiveDisabledMenu = controller.makeContextMenu(wallpaperActive: false, canResumeWallpaper: false)
         XCTAssertEqual(inactiveDisabledMenu.items[3].title, "Resume Wallpaper")
@@ -712,17 +731,17 @@ final class WindowTests: XCTestCase {
         XCTAssertEqual(openedMain, 1)
         activeMenu.performActionForItem(at: 1)
         XCTAssertEqual(openedSettings, 1)
-        activeMenu.performActionForItem(at: 4)
+        activeMenu.performActionForItem(at: 5)
         XCTAssertEqual(checkedUpdates, 1)
-        activeMenu.performActionForItem(at: 6)
+        activeMenu.performActionForItem(at: 7)
         XCTAssertEqual(quitCalls, 1)
 
         model.updater.setPendingBackgroundUpdateVersion("1.0.6")
         let pendingUpdateMenu = controller.makeContextMenu(wallpaperActive: true, canResumeWallpaper: true)
-        XCTAssertEqual(pendingUpdateMenu.items[4].title, "Install Update (v1.0.6)…")
+        XCTAssertEqual(pendingUpdateMenu.items[5].title, "Install Update (v1.0.6)…")
         model.updater.setPendingBackgroundUpdateVersion(nil)
         let clearedUpdateMenu = controller.makeContextMenu(wallpaperActive: true, canResumeWallpaper: true)
-        XCTAssertEqual(clearedUpdateMenu.items[4].title, "Check for Updates…")
+        XCTAssertEqual(clearedUpdateMenu.items[5].title, "Check for Updates…")
     }
 
     @MainActor

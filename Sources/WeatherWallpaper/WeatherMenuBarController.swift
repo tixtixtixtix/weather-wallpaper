@@ -18,7 +18,7 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
     private var statusContentView: StatusBarCrossfadeView?
     private var buttonTrackingArea: NSTrackingArea?
     private var collapsedStatusWidth: CGFloat = 28
-    private var panel: WeatherWidgetPanel?
+    private var panel: WeatherMenuBarPanel?
     private var containerView: WeatherPillContainerView?
     private var hostingView: NSHostingView<WeatherMenuView>?
     private var activeContextMenu: NSMenu?
@@ -257,10 +257,12 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
     /// Builds the native macOS right-click menu matching Apple HIG titles and standard shortcuts.
     func makeContextMenu(
         wallpaperActive: Bool? = nil,
-        canResumeWallpaper: Bool? = nil
+        canResumeWallpaper: Bool? = nil,
+        desktopWidgetEnabled: Bool? = nil
     ) -> NSMenu {
         let isWallpaperActive = wallpaperActive ?? model.wallpaperActive
         let canResume = canResumeWallpaper ?? (model.preferences.wallpaperSource != .live || model.canApplyLive)
+        let isDesktopWidgetEnabled = desktopWidgetEnabled ?? model.desktopWidgetEnabled
 
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -303,6 +305,14 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
         }
         wallpaperItem.target = self
         menu.addItem(wallpaperItem)
+
+        let widgetItem = NSMenuItem(
+            title: isDesktopWidgetEnabled ? "Hide Desktop Widget" : "Show Desktop Widget",
+            action: #selector(handleDesktopWidgetToggle),
+            keyEquivalent: ""
+        )
+        widgetItem.target = self
+        menu.addItem(widgetItem)
 
         let updatesTitle = model.pendingBackgroundUpdateVersion.map { "Install Update (v\($0))…" } ?? "Check for Updates…"
         let updatesItem = NSMenuItem(
@@ -366,6 +376,10 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
         }
     }
 
+    @objc private func handleDesktopWidgetToggle() {
+        model.setDesktopWidgetEnabled(!model.desktopWidgetEnabled)
+    }
+
     @objc private func handleCheckForUpdates() {
         closePanel(animated: false)
         checkForUpdatesHandler()
@@ -385,7 +399,7 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    private func ensurePanel() -> WeatherWidgetPanel {
+    private func ensurePanel() -> WeatherMenuBarPanel {
         if let panel { return panel }
 
         let rootView = WeatherMenuView(
@@ -414,7 +428,7 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
                 self.execute(self.interaction.popoverExited())
             }
         )
-        let newPanel = WeatherWidgetPanel(
+        let newPanel = WeatherMenuBarPanel(
             contentRect: NSRect(x: 0, y: 0, width: 368, height: 108),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
@@ -517,7 +531,7 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
         }
     }
 
-    private func positionPanel(_ panel: WeatherWidgetPanel, relativeTo button: NSStatusBarButton) {
+    private func positionPanel(_ panel: WeatherMenuBarPanel, relativeTo button: NSStatusBarButton) {
         guard let hostingView else { return }
         containerView?.cornerStyle = activeCornerStyle
         hostingView.layoutSubtreeIfNeeded()
@@ -541,7 +555,7 @@ final class WeatherMenuBarController: NSObject, NSMenuDelegate {
     }
 
     private func positionFloatingPanel(
-        _ panel: WeatherWidgetPanel,
+        _ panel: WeatherMenuBarPanel,
         contentSize: NSSize,
         relativeTo button: NSStatusBarButton
     ) {
@@ -1139,7 +1153,7 @@ final class StatusBarCrossfadeView: NSView {
 
 // MARK: - Borderless Floating Panel & Native Liquid Glass Container
 
-private final class WeatherWidgetPanel: NSPanel {
+private final class WeatherMenuBarPanel: NSPanel {
     var onSecondaryClick: (() -> Void)?
 
     // Allow the `.nonactivatingPanel` to become key so NSGlassEffectView renders in its

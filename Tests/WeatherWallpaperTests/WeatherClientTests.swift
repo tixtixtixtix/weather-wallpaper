@@ -98,6 +98,8 @@ final class WeatherClientTests: XCTestCase {
         XCTAssertEqual(query["wind_speed_unit"], "ms")
         XCTAssertEqual(query["forecast_hours"], "7")
         XCTAssertEqual(query["past_hours"], "1")
+        XCTAssertEqual(query["forecast_days"], "6")
+        XCTAssertEqual(query["daily"], "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max")
         XCTAssertTrue(query["current"]?.contains("cloud_cover_high") == true)
         let fallback = try WeatherClient.requestURL(for: city, includeCloudLayers: false)
         XCTAssertFalse(fallback.absoluteString.contains("cloud_cover_high"))

@@ -4,20 +4,32 @@ import SwiftUI
 @MainActor
 final class SkyMetalView: MTKView {
     var renderer: WeatherRenderer?
-    private var windowObservation: NSObjectProtocol?
+    private var windowObservations: [NSObjectProtocol] = []
     private var spaceObservation: NSObjectProtocol?
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if let windowObservation { NotificationCenter.default.removeObserver(windowObservation) }
-        windowObservation = nil
+        for token in windowObservations { NotificationCenter.default.removeObserver(token) }
+        windowObservations.removeAll()
         if let spaceObservation { NSWorkspace.shared.notificationCenter.removeObserver(spaceObservation) }
         spaceObservation = nil
         if let window {
-            windowObservation = NotificationCenter.default.addObserver(
-                forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
-            ) { [weak self] _ in
-                Task { @MainActor in self?.renderer?.refreshPolicy() }
+            let names: [Notification.Name] = window.canBecomeKey
+                ? [
+                    NSWindow.didChangeOcclusionStateNotification,
+                    NSWindow.didBecomeKeyNotification,
+                    NSWindow.didResignKeyNotification,
+                    NSWindow.didBecomeMainNotification,
+                    NSWindow.didResignMainNotification
+                ]
+                : [NSWindow.didChangeOcclusionStateNotification]
+            for name in names {
+                let token = NotificationCenter.default.addObserver(
+                    forName: name, object: window, queue: .main
+                ) { [weak self] _ in
+                    Task { @MainActor in self?.renderer?.refreshPolicy() }
+                }
+                windowObservations.append(token)
             }
             spaceObservation = NSWorkspace.shared.notificationCenter.addObserver(
                 forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
@@ -56,14 +68,14 @@ final class SkyMetalView: MTKView {
     func stop() {
         renderer?.stop()
         renderer = nil
-        if let windowObservation { NotificationCenter.default.removeObserver(windowObservation) }
-        windowObservation = nil
+        for token in windowObservations { NotificationCenter.default.removeObserver(token) }
+        windowObservations.removeAll()
         if let spaceObservation { NSWorkspace.shared.notificationCenter.removeObserver(spaceObservation) }
         spaceObservation = nil
     }
 
     deinit {
-        if let windowObservation { NotificationCenter.default.removeObserver(windowObservation) }
+        for token in windowObservations { NotificationCenter.default.removeObserver(token) }
         if let spaceObservation { NSWorkspace.shared.notificationCenter.removeObserver(spaceObservation) }
     }
 }

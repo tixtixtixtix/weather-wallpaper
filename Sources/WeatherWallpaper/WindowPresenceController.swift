@@ -12,6 +12,7 @@ final class WindowPresenceController: NSObject {
     private var isMainWindowVisible = false
     var openMainWindowHandler: (() -> Bool)?
     var onDidEnterRegularPolicy: (@MainActor () -> Void)?
+    var onDidChangeActivationPolicy: (@MainActor (NSApplication.ActivationPolicy) -> Void)?
 
     init(
         setPolicy: @escaping @MainActor (NSApplication.ActivationPolicy) -> Void = { NSApp.setActivationPolicy($0) },
@@ -86,6 +87,7 @@ final class WindowPresenceController: NSObject {
         if policy == .regular {
             onDidEnterRegularPolicy?()
         }
+        onDidChangeActivationPolicy?(policy)
     }
 
     @discardableResult

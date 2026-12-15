@@ -17,6 +17,7 @@ final class SettingsWindowCoordinator {
     @ObservationIgnored var openWindowHandler: (() -> Void)?
     @ObservationIgnored private(set) weak var trackedWindow: NSWindow?
     private(set) var hasUserRequestedOpen = false
+    private(set) var requestedPane: SettingsPane?
 
     func attach(window: NSWindow) {
         trackedWindow = window
@@ -31,8 +32,11 @@ final class SettingsWindowCoordinator {
         hasUserRequestedOpen = true
     }
 
-    func openSettings(using openWindow: OpenWindowAction? = nil) {
+    func openSettings(to pane: SettingsPane? = nil, using openWindow: OpenWindowAction? = nil) {
         hasUserRequestedOpen = true
+        if let pane {
+            requestedPane = pane
+        }
         NSApp.activate(ignoringOtherApps: true)
 
         if let openWindow {
@@ -69,10 +73,16 @@ final class SettingsWindowCoordinator {
         return false
     }
 
+    func consumeRequestedPane() -> SettingsPane? {
+        defer { requestedPane = nil }
+        return requestedPane
+    }
+
     func resetForTesting() {
         openWindowHandler = nil
         trackedWindow = nil
         hasUserRequestedOpen = false
+        requestedPane = nil
     }
 }
 

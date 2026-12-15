@@ -47,11 +47,36 @@ public struct WeatherCode: Equatable, Sendable {
         }
     }
     public func symbol(isDaylight: Bool) -> String {
-        if !isDaylight {
-            if kind == .clear { return "moon.stars.fill" }
-            if kind == .partlyCloudy { return "cloud.moon.fill" }
+        switch value {
+        case 0, 1:
+            return isDaylight ? "sun.max.fill" : "moon.stars.fill"
+        case 2:
+            return isDaylight ? "cloud.sun.fill" : "cloud.moon.fill"
+        case 3:
+            return "cloud.fill"
+        case 45, 48:
+            return "cloud.fog.fill"
+        case 51, 53, 55:
+            return "cloud.drizzle.fill"
+        case 56, 57, 66, 67:
+            return "cloud.sleet.fill"
+        case 61, 63:
+            return isDaylight ? "cloud.rain.fill" : "cloud.moon.rain.fill"
+        case 65, 82:
+            return "cloud.heavyrain.fill"
+        case 71, 73, 75, 77, 85, 86:
+            return "cloud.snow.fill"
+        case 80, 81:
+            return isDaylight ? "cloud.sun.rain.fill" : "cloud.moon.rain.fill"
+        case 95:
+            return isDaylight ? "cloud.sun.bolt.fill" : "cloud.moon.bolt.fill"
+        case 97:
+            return "cloud.bolt.rain.fill"
+        case 96, 99:
+            return "cloud.hail.fill"
+        default:
+            return isDaylight ? kind.symbol : (kind == .partlyCloudy ? "cloud.moon.fill" : kind.symbol)
         }
-        return kind.symbol
     }
 }
 
