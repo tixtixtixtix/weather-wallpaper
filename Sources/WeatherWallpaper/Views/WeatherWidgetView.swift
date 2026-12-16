@@ -634,20 +634,12 @@ struct WeatherWidgetView: View {
             if appearance.reduceTransparency {
                 Color(white: isDark ? 0.16 : 0.90)
             } else if hostedInNativeGlass {
-                if let optics = appearance.clearBackdropOptics, optics.interiorGlazeOpacity > 0.005 {
-                    optics.interiorGlaze.swiftUIColor
-                        .opacity(optics.interiorGlazeOpacity * (appearance.isDimmed ? 0.45 : 1.0))
-                } else {
-                    Color.clear
-                }
+                clearInteriorGlaze(isDark: isDark)
             } else if #available(macOS 26.0, *) {
                 ZStack {
                     Color.clear
                         .glassEffect(.clear, in: widgetShape)
-                    if let optics = appearance.clearBackdropOptics, optics.interiorGlazeOpacity > 0.005 {
-                        optics.interiorGlaze.swiftUIColor
-                            .opacity(optics.interiorGlazeOpacity * (appearance.isDimmed ? 0.45 : 1.0))
-                    }
+                    clearInteriorGlaze(isDark: isDark)
                 }
             } else {
                 ZStack {
@@ -656,10 +648,7 @@ struct WeatherWidgetView: View {
                         cornerRadius: size.cornerRadius,
                         prefersDark: isDark
                     )
-                    if let optics = appearance.clearBackdropOptics, optics.interiorGlazeOpacity > 0.005 {
-                        optics.interiorGlaze.swiftUIColor
-                            .opacity(optics.interiorGlazeOpacity * 0.55)
-                    }
+                    clearInteriorGlaze(isDark: isDark)
                 }
             }
 
@@ -758,6 +747,27 @@ struct WeatherWidgetView: View {
     }
 
     @ViewBuilder
+    private func clearInteriorGlaze(isDark: Bool) -> some View {
+        if isDark {
+            if let optics = appearance.clearBackdropOptics, optics.interiorGlazeOpacity > 0.005 {
+                // Dark Clear stays deeply smoked even when inactive so the bright desktop
+                // behind it never bleeds through and washes out the card.
+                optics.interiorGlaze.swiftUIColor
+                    .opacity(optics.interiorGlazeOpacity)
+                    .saturation(appearance.isDimmed ? 0.78 : 1.0)
+            } else {
+                Color(red: 0.05, green: 0.06, blue: 0.09)
+                    .opacity(0.80)
+            }
+        } else if let optics = appearance.clearBackdropOptics, optics.interiorGlazeOpacity > 0.005 {
+            optics.interiorGlaze.swiftUIColor
+                .opacity(optics.interiorGlazeOpacity * (appearance.isDimmed ? 0.50 : 1.0))
+        } else {
+            Color.clear
+        }
+    }
+
+    @ViewBuilder
     private var liquidGlassBevel: some View {
         let dimFactor = appearance.isDimmed ? 0.65 : 1.0
         let contrastBoost = appearance.increaseContrast ? 1.18 : 1.0
@@ -770,16 +780,18 @@ struct WeatherWidgetView: View {
                     cardSize: cardSize,
                     topTint: rim,
                     bottomTint: rim,
-                    crestStrength: min(0.85, (isDark ? 0.56 : 0.62) * dimFactor * contrastBoost),
-                    bloomStrength: min(0.55, (isDark ? 0.34 : 0.30) * dimFactor * contrastBoost)
+                    crestStrength: min(0.85, (isDark ? 0.52 : 0.62) * dimFactor * contrastBoost),
+                    bloomStrength: min(0.55, (isDark ? 0.26 : 0.30) * dimFactor * contrastBoost)
                 )
             } else {
-                let pureWhite = WidgetRGBColor(red: 1, green: 1, blue: 1)
+                let fallbackRim = isDark
+                    ? WidgetRGBColor(red: 0.74, green: 0.78, blue: 0.84)
+                    : WidgetRGBColor(red: 1, green: 1, blue: 1)
                 LiquidGlassBevelOverlay(
                     cornerRadius: size.cornerRadius,
                     cardSize: cardSize,
-                    topTint: pureWhite,
-                    bottomTint: pureWhite,
+                    topTint: fallbackRim,
+                    bottomTint: fallbackRim,
                     crestStrength: min(0.78, (isDark ? 0.44 : 0.54) * dimFactor * contrastBoost),
                     bloomStrength: min(0.42, (isDark ? 0.22 : 0.24) * dimFactor * contrastBoost)
                 )

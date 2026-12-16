@@ -9,18 +9,31 @@ IMPORTANT: This file was signed by Sparkle EdDSA. Any modifications require re-s
     <description>Signed software updates for Weather Wallpaper.</description>
     <language>en</language>
     <item>
+      <title>Version 1.1.1</title>
+      <pubDate>Wed, 16 Dec 2026 08:08:57 +0000</pubDate>
+      <sparkle:version>12</sparkle:version>
+      <sparkle:shortVersionString>1.1.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description sparkle:format="markdown">- Replaced **Dark Tinted** with **Dark Clear** in **Settings → Desktop Widget** and the widget right-click menu (automatically migrating any previously saved Dark Tinted preference)
+- Calibrated **Dark Clear** Liquid Glass optics to match macOS Tahoe&apos;s dark clear desktop widgets—deep jewel-saturated smoked glass tinted to the live wallpaper behind it, luminous wallpaper-tinted top/bottom specular bevels, and crisp pale silver foreground ink across both daytime and nighttime skies
+- Made **Clear** and **Dark Clear** explicit first-class theme choices and updated Light Clear foreground ink to adapt automatically between light and dark text based on backdrop luminance
+- Updated desktop widget unit tests covering Dark Clear, Light Clear adaptive ink, and legacy preference migration</description>
+      <sparkle:fullReleaseNotesLink>https://github.com/tixtixtixtix/weather-wallpaper/releases/tag/v1.1.1</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.1.1/WeatherWallpaper-1.1.1.zip" length="13817456" type="application/octet-stream" sparkle:edSignature="ajh57P8lGx1B50kdZzoghjvkRQy9LyxOSWm9ylPTWPFfpw4mS3/WIG7ZeXguK3vWtA79hcOedAhYxNKHu9wcDw==" />
+    </item>
+    <item>
       <title>Version 1.1.0</title>
       <pubDate>Tue, 15 Dec 2026 10:31:43 +0000</pubDate>
       <sparkle:version>11</sparkle:version>
       <sparkle:shortVersionString>1.1.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <description sparkle:format="markdown">- Added a native floating **Desktop Weather Widget** matching macOS&apos;s small Weather widget with live temperature, condition icon, daily high/low, right-click controls, and **Automatic**, **Default**, **Clear**, **Dark**, and **Dark Tinted** Liquid Glass styles configurable in **Settings → Desktop Widget**
+      <description sparkle:format="markdown">- Added a native floating **Desktop Weather Widget** matching macOS's small Weather widget with live temperature, condition icon, daily high/low, right-click controls, and **Automatic**, **Default**, **Clear**, **Dark**, and **Dark Tinted** Liquid Glass styles configurable in **Settings → Desktop Widget**
 - Added desktop widget dragging with magnetic snapping to screen margins, the macOS widget grid, and nearby desktop widgets, complete with a subtle outer placement outline and persisted position
 - Added privacy-preserving **Animated Dust Location Redaction** that replaces the location name with a calm animated particle cloud (omitting the underlying text while anonymized) and smoothly reassembles or dissolves letters in LTR and RTL scripts when toggled
 - Optimized widget and wallpaper CPU usage and idle wakeups with pre-rendered Liquid Glass bevel and shadow bitmaps, an isolated 8-bit coalesced-timer dust renderer, and hybrid VSync/coalesced frame pacing (keeping full VSync 30 fps for rain, snow, storms, and transitions while throttling calm dry skies and unfocused previews)
 - Added regression tests covering desktop widget styling, snapping geometry, dust rendering, location reassembly, and adaptive frame pacing</description>
       <sparkle:fullReleaseNotesLink>https://github.com/tixtixtixtix/weather-wallpaper/releases/tag/v1.1.0</sparkle:fullReleaseNotesLink>
-      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.1.0/WeatherWallpaper-1.1.0.zip" length="13815895" type="application/octet-stream" sparkle:edSignature="/IwkuLtGsBiSAW9JEDo72eZpgoNOxjhlehA7SC1d9O9iFAOl4L81JtyELlO0tpp1hpGG3nVIeujLLAY2fBGnDQ==" />
+      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.1.0/WeatherWallpaper-1.1.0.zip" length="13815895" type="application/octet-stream" sparkle:edSignature="/IwkuLtGsBiSAW9JEDo72eZpgoNOxjhlehA7SC1d9O9iFAOl4L81JtyELlO0tpp1hpGG3nVIeujLLAY2fBGnDQ=="></enclosure>
     </item>
     <item>
       <title>Version 1.0.9</title>
@@ -110,6 +123,6 @@ IMPORTANT: This file was signed by Sparkle EdDSA. Any modifications require re-s
   </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: 5F4x3+DP9UKnCebDJS0tW7IuLxaeONOgs5yGa4d7aXYPZPvkWAfnsLmMebYr9D/kaRWj8oRjE+yLPk2EiMBkCA==
-length: 12473
+edSignature: OccrAeU/7D6jfB3T/fMMQ/tBYLaujWk4vmNV7ptYSpPqj2qMf+9CQHaxPcVZOXziB2WMGcxiyPdCKZKgeSbYDA==
+length: 14061
 -->

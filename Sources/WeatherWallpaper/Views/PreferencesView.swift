@@ -976,20 +976,20 @@ private struct DesktopWidgetSettingsPane: View {
 
     private var showsClearTonePicker: Bool {
         switch config.theme {
-        case .clear, .tinted:
+        case .tinted:
             return true
         case .matchSystem:
             switch model.systemWidgetAppearance.detectedStyle {
             case .clear, .tinted: return true
             case .standard, .dark: return false
             }
-        case .weather, .dark, .darkTinted:
+        case .weather, .dark, .clear, .darkClear:
             return false
         }
     }
 
     private var showsTintControls: Bool {
-        if config.theme == .tinted || config.theme == .darkTinted { return true }
+        if config.theme == .tinted { return true }
         if config.theme == .matchSystem, case .tinted = model.systemWidgetAppearance.detectedStyle {
             return true
         }
@@ -1118,7 +1118,7 @@ private struct DesktopWidgetSettingsPane: View {
             .disabled(!config.enabled)
             .help(config.theme == .matchSystem
                   ? "Following macOS System Settings → Appearance (\(model.systemWidgetAppearance.detectedStyle.summaryTitle))."
-                  : "Override macOS’s system widget style with Default, Dark, Clear Liquid Glass, Tinted, or Dark Tinted glass.")
+                  : "Override macOS’s system widget style with Default, Dark, Clear, Dark Clear, or Tinted Liquid Glass.")
 
             if showsClearTonePicker {
                 LabeledContent {

@@ -44,8 +44,8 @@ enum DesktopWidgetThemePreference: String, Codable, CaseIterable, Identifiable, 
     case weather
     case dark
     case clear
+    case darkClear
     case tinted
-    case darkTinted
 
     var id: Self { self }
 
@@ -55,8 +55,20 @@ enum DesktopWidgetThemePreference: String, Codable, CaseIterable, Identifiable, 
         case .weather: "Default"
         case .dark: "Dark"
         case .clear: "Clear"
+        case .darkClear: "Dark Clear"
         case .tinted: "Tinted"
-        case .darkTinted: "Dark Tinted"
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        if raw == "darkTinted" {
+            self = .darkClear
+        } else if let value = Self(rawValue: raw) {
+            self = value
+        } else {
+            self = .matchSystem
         }
     }
 }
@@ -453,59 +465,109 @@ struct LiquidGlassOptics: Equatable, Sendable {
     static func derive(from backdrop: WidgetRGBColor, isDark: Bool) -> LiquidGlassOptics {
         let bg = backdrop.sanitized
         let y = 0.2126 * bg.red + 0.7152 * bg.green + 0.0722 * bg.blue
-
-        // Reproduce Apple Tahoe Clear widget glass saturation (~1.78x) and jewel depth:
-        // blue sky (45,105,167) -> jewel blue (~10,96,170); plum (95,66,73) -> rich plum (~102,66,75).
-        let satBoost = 1.78
-        let lumScale = isDark ? 0.89 : 1.04
-        let glaze = WidgetRGBColor(
-            red: min(1.0, max(0.0, (y + (bg.red - y) * satBoost) * lumScale)),
-            green: min(1.0, max(0.0, (y + (bg.green - y) * satBoost) * lumScale)),
-            blue: min(1.0, max(0.0, (y + (bg.blue - y) * satBoost) * lumScale))
-        )
-
         let maxC = max(bg.red, max(bg.green, bg.blue))
         let minC = min(bg.red, min(bg.green, bg.blue))
         let chroma = maxC - minC
-        let glazeOpacity = min(isDark ? 0.74 : 0.42, max(0.0, chroma * (isDark ? 1.50 : 0.92)))
 
-        let rim = chromaticRimTint(from: glaze)
-
+        let glaze: WidgetRGBColor
+        let glazeOpacity: Double
+        let rim: WidgetRGBColor
         let titleInk: WidgetRGBColor
         let primaryInk: WidgetRGBColor
         let dustTint: WidgetRGBColor
+
         if isDark {
+            // Calibrated to Apple macOS Tahoe Dark Clear (`ClearDark`) widgets:
+            // deeply smoked, jewel-saturated glass tinted by the live wallpaper behind it
+            // (e.g., day blue sky (35,100,162) -> deep midnight navy ~(5,37,77);
+            // night sky (11,17,31) -> obsidian midnight ~(2,5,14)).
+            let satBoost = 2.05
+            let vividR = min(1.0, max(0.0, y + (bg.red - y) * satBoost))
+            let vividG = min(1.0, max(0.0, y + (bg.green - y) * satBoost))
+            let vividB = min(1.0, max(0.0, y + (bg.blue - y) * satBoost))
+            let gamma = 1.24
+            let scale = 0.39 / (1.0 + 0.78 * y)
+            glaze = WidgetRGBColor(
+                red: min(0.25, pow(vividR, gamma) * scale),
+                green: min(0.25, pow(vividG, gamma) * scale),
+                blue: min(0.25, pow(vividB, gamma) * scale)
+            )
+            glazeOpacity = 0.87
+
+            // Top/bottom prismatic edge refraction: luminous sky-tinted on bright skies
+            // and cool silver-tinted on very dark night skies.
+            let rimR = min(1.0, max(0.0, y + (bg.red - y) * 1.35))
+            let rimG = min(1.0, max(0.0, y + (bg.green - y) * 1.35))
+            let rimB = min(1.0, max(0.0, y + (bg.blue - y) * 1.35))
+            let darkLift = 0.50 * max(0.0, 1.0 - maxC * 1.45)
+            rim = WidgetRGBColor(
+                red: min(1.0, rimR * 1.55 + darkLift + 0.14),
+                green: min(1.0, rimG * 1.55 + darkLift + 0.14),
+                blue: min(1.0, rimB * 1.55 + darkLift + 0.14)
+            )
+
             titleInk = WidgetRGBColor(
-                red: min(1.0, 0.80 + rim.red * 0.20),
-                green: min(1.0, 0.80 + rim.green * 0.20),
-                blue: min(1.0, 0.80 + rim.blue * 0.20)
+                red: min(1.0, 0.72 + rim.red * 0.22),
+                green: min(1.0, 0.72 + rim.green * 0.22),
+                blue: min(1.0, 0.72 + rim.blue * 0.22)
             )
             primaryInk = WidgetRGBColor(
-                red: min(1.0, 0.76 + rim.red * 0.24),
-                green: min(1.0, 0.76 + rim.green * 0.24),
-                blue: min(1.0, 0.76 + rim.blue * 0.24)
+                red: min(1.0, 0.68 + rim.red * 0.24),
+                green: min(1.0, 0.68 + rim.green * 0.24),
+                blue: min(1.0, 0.68 + rim.blue * 0.24)
             )
             dustTint = WidgetRGBColor(
-                red: min(1.0, 0.78 + rim.red * 0.22),
-                green: min(1.0, 0.78 + rim.green * 0.22),
-                blue: min(1.0, 0.78 + rim.blue * 0.22)
+                red: min(1.0, 0.70 + rim.red * 0.24),
+                green: min(1.0, 0.70 + rim.green * 0.24),
+                blue: min(1.0, 0.70 + rim.blue * 0.24)
             )
         } else {
-            titleInk = WidgetRGBColor(
-                red: min(1.0, 0.05 + glaze.red * 0.16),
-                green: min(1.0, 0.06 + glaze.green * 0.16),
-                blue: min(1.0, 0.08 + glaze.blue * 0.16)
+            // Calibrated to Apple macOS Tahoe Light Clear (`ClearLight`) widgets:
+            // luminous jewel-saturated transparent glass with backdrop-adaptive foreground ink.
+            let satBoost = 1.78
+            let brightBlend = min(1.0, max(0.0, (y - 0.55) / 0.35))
+            let lumScale = 0.90 + 0.10 * brightBlend
+            glaze = WidgetRGBColor(
+                red: min(1.0, max(0.0, (y + (bg.red - y) * satBoost) * lumScale)),
+                green: min(1.0, max(0.0, (y + (bg.green - y) * satBoost) * lumScale)),
+                blue: min(1.0, max(0.0, (y + (bg.blue - y) * satBoost) * lumScale))
             )
-            primaryInk = WidgetRGBColor(
-                red: min(1.0, 0.07 + glaze.red * 0.18),
-                green: min(1.0, 0.08 + glaze.green * 0.18),
-                blue: min(1.0, 0.10 + glaze.blue * 0.18)
-            )
-            dustTint = WidgetRGBColor(
-                red: min(1.0, 0.10 + glaze.red * 0.18),
-                green: min(1.0, 0.12 + glaze.green * 0.18),
-                blue: min(1.0, 0.16 + glaze.blue * 0.18)
-            )
+            glazeOpacity = min(0.72, max(0.0, chroma * 1.48))
+            rim = chromaticRimTint(from: glaze)
+
+            if y < 0.56 {
+                titleInk = WidgetRGBColor(
+                    red: min(1.0, 0.80 + rim.red * 0.20),
+                    green: min(1.0, 0.80 + rim.green * 0.20),
+                    blue: min(1.0, 0.80 + rim.blue * 0.20)
+                )
+                primaryInk = WidgetRGBColor(
+                    red: min(1.0, 0.76 + rim.red * 0.24),
+                    green: min(1.0, 0.76 + rim.green * 0.24),
+                    blue: min(1.0, 0.76 + rim.blue * 0.24)
+                )
+                dustTint = WidgetRGBColor(
+                    red: min(1.0, 0.78 + rim.red * 0.22),
+                    green: min(1.0, 0.78 + rim.green * 0.22),
+                    blue: min(1.0, 0.78 + rim.blue * 0.22)
+                )
+            } else {
+                titleInk = WidgetRGBColor(
+                    red: min(1.0, 0.05 + glaze.red * 0.16),
+                    green: min(1.0, 0.06 + glaze.green * 0.16),
+                    blue: min(1.0, 0.08 + glaze.blue * 0.16)
+                )
+                primaryInk = WidgetRGBColor(
+                    red: min(1.0, 0.07 + glaze.red * 0.18),
+                    green: min(1.0, 0.08 + glaze.green * 0.18),
+                    blue: min(1.0, 0.10 + glaze.blue * 0.18)
+                )
+                dustTint = WidgetRGBColor(
+                    red: min(1.0, 0.10 + glaze.red * 0.18),
+                    green: min(1.0, 0.12 + glaze.green * 0.18),
+                    blue: min(1.0, 0.16 + glaze.blue * 0.18)
+                )
+            }
         }
 
         return LiquidGlassOptics(
@@ -728,7 +790,7 @@ struct ResolvedWidgetAppearance: Equatable, Sendable {
         switch surfaceMode {
         case let .clear(isDark):
             if let optics = clearBackdropOptics, !reduceTransparency {
-                return optics.titleInk.swiftUIColor.opacity(isDimmed ? 0.80 : (isDark ? 0.92 : 0.88))
+                return optics.titleInk.swiftUIColor.opacity(isDimmed ? (isDark ? 0.84 : 0.80) : (isDark ? 0.94 : 0.88))
             }
             if isDark {
                 return Color.white.opacity(isDimmed ? 0.80 : 0.90)
@@ -756,7 +818,7 @@ struct ResolvedWidgetAppearance: Equatable, Sendable {
         switch surfaceMode {
         case let .clear(isDark):
             if let optics = clearBackdropOptics, !reduceTransparency {
-                return optics.primaryInk.swiftUIColor.opacity(isDimmed ? 0.76 : (isDark ? 0.88 : 0.82))
+                return optics.primaryInk.swiftUIColor.opacity(isDimmed ? (isDark ? 0.80 : 0.76) : (isDark ? 0.90 : 0.82))
             }
             if isDark {
                 return Color.white.opacity(isDimmed ? 0.74 : 0.84)
@@ -886,13 +948,12 @@ struct ResolvedWidgetAppearance: Equatable, Sendable {
         case .dark:
             surface = .dark
         case .clear:
-            let isDark = resolveClearDark(clearTone: config.clearTone, fallbackDark: system.isSystemDark)
-            surface = .clear(isDark: isDark)
+            surface = .clear(isDark: false)
+        case .darkClear:
+            surface = .clear(isDark: true)
         case .tinted:
             let isDark = resolveClearDark(clearTone: config.clearTone, fallbackDark: system.isSystemDark)
             surface = .tinted(isDark: isDark, color: chosenTint)
-        case .darkTinted:
-            surface = .tinted(isDark: true, color: chosenTint)
         }
 
         let isDimmed: Bool

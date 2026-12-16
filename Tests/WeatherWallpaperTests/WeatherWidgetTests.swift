@@ -260,17 +260,33 @@ final class WeatherWidgetTests: XCTestCase {
         XCTAssertTrue(resolvedDarkTinted.prefersDarkAppearance)
         XCTAssertFalse(resolvedDarkTinted.usesMulticolorSymbols)
 
-        // Explicit `Dark Tinted` option always resolves to dark tinted obsidian even in system Light mode.
-        tintedConfig.theme = .darkTinted
+        // Explicit `Dark Clear` option always resolves to dark clear glass even in system Light mode.
+        tintedConfig.theme = .darkClear
         tintedConfig.clearTone = .light
-        let resolvedExplicitDarkTinted = ResolvedWidgetAppearance.resolve(configuration: tintedConfig, system: .defaultLight)
-        XCTAssertEqual(resolvedExplicitDarkTinted.surfaceMode, .tinted(isDark: true, color: SystemWidgetAppearanceSnapshot.defaultLight.systemTintColor))
-        XCTAssertTrue(resolvedExplicitDarkTinted.prefersDarkAppearance)
-        XCTAssertTrue(resolvedExplicitDarkTinted.glassIsClearStyle)
+        let resolvedExplicitDarkClear = ResolvedWidgetAppearance.resolve(
+            configuration: tintedConfig,
+            system: .defaultLight,
+            backdropColor: WidgetRGBColor(red: 35.0 / 255.0, green: 100.0 / 255.0, blue: 162.0 / 255.0)
+        )
+        XCTAssertEqual(resolvedExplicitDarkClear.surfaceMode, .clear(isDark: true))
+        XCTAssertTrue(resolvedExplicitDarkClear.prefersDarkAppearance)
+        XCTAssertTrue(resolvedExplicitDarkClear.glassIsClearStyle)
+        XCTAssertNotNil(resolvedExplicitDarkClear.clearBackdropOptics)
         XCTAssertNil(
             WeatherWidgetTheme.theme(for: .rain, isDaylight: true)
-                .glassTintNSColor(for: resolvedExplicitDarkTinted.surfaceMode, intensity: 0.85)
+                .glassTintNSColor(for: resolvedExplicitDarkClear.surfaceMode, intensity: 0.85)
         )
+
+        // Explicit `Clear` option resolves directly to Light Clear even in system Dark mode.
+        tintedConfig.theme = .clear
+        let resolvedExplicitLightClear = ResolvedWidgetAppearance.resolve(configuration: tintedConfig, system: .defaultDark)
+        XCTAssertEqual(resolvedExplicitLightClear.surfaceMode, .clear(isDark: false))
+        XCTAssertFalse(resolvedExplicitLightClear.prefersDarkAppearance)
+        XCTAssertTrue(resolvedExplicitLightClear.glassIsClearStyle)
+
+        // Legacy saved `"darkTinted"` preference migrates cleanly to `.darkClear`.
+        let migratedTheme = try? JSONDecoder().decode(DesktopWidgetThemePreference.self, from: Data("\"darkTinted\"".utf8))
+        XCTAssertEqual(migratedTheme, .darkClear)
 
         // Light Tinted keeps `.regular` frosted Liquid Glass.
         tintedConfig.theme = .tinted
@@ -892,37 +908,67 @@ final class WeatherWidgetTests: XCTestCase {
     }
 
     func testLiquidGlassOpticsAndBevelMaskMatchAppleClearGlassPhysics() {
-        // Blue sky backdrop (45, 105, 167) -> deeper saturated jewel blue + bright cyan-blue rim.
-        let blueSky = WidgetRGBColor(red: 45.0 / 255.0, green: 105.0 / 255.0, blue: 167.0 / 255.0)
-        let blueOptics = LiquidGlassOptics.derive(from: blueSky, isDark: true)
-        XCTAssertLessThan(blueOptics.interiorGlaze.red, blueSky.red * 0.5, "Blue saturation boost should pull red down cleanly")
-        XCTAssertGreaterThan(blueOptics.interiorGlaze.blue, blueSky.blue, "Blue saturation boost should enrich blue channel")
-        XCTAssertGreaterThan(blueOptics.interiorGlazeOpacity, 0.55)
-        XCTAssertGreaterThan(blueOptics.rimColor.blue, 0.92, "Top/bottom specular rim should glow luminous sky-blue")
-        XCTAssertGreaterThan(blueOptics.rimColor.green, 0.65)
-        XCTAssertLessThan(blueOptics.rimColor.red, 0.40)
+        // 1. Dark Clear (`isDark: true`):
+        // Day blue sky (35, 100, 162) -> deep midnight-navy smoked glass + luminous blue rim + pale ink.
+        let dayBlueSky = WidgetRGBColor(red: 35.0 / 255.0, green: 100.0 / 255.0, blue: 162.0 / 255.0)
+        let darkDayOptics = LiquidGlassOptics.derive(from: dayBlueSky, isDark: true)
+        XCTAssertLessThan(darkDayOptics.interiorGlaze.red, 0.03, "Dark Clear over blue sky should pull red near zero")
+        XCTAssertGreaterThan(darkDayOptics.interiorGlaze.blue, darkDayOptics.interiorGlaze.green)
+        XCTAssertLessThan(darkDayOptics.interiorGlaze.blue, 0.30, "Dark Clear body must stay deep midnight navy")
+        XCTAssertGreaterThan(darkDayOptics.interiorGlazeOpacity, 0.80)
+        XCTAssertGreaterThan(darkDayOptics.rimColor.blue, 0.90)
+        XCTAssertGreaterThan(darkDayOptics.rimColor.green, darkDayOptics.rimColor.red)
+        XCTAssertGreaterThan(darkDayOptics.primaryInk.blue, 0.85)
 
-        // Low-chroma plum backdrop (95, 66, 73) -> subtle glaze + rose-plum specular rim.
+        // Night dark sky (11, 17, 31) -> obsidian midnight glass + cool silver-indigo rim.
+        let nightSkySample = WidgetRGBColor(red: 11.0 / 255.0, green: 17.0 / 255.0, blue: 31.0 / 255.0)
+        let darkNightOptics = LiquidGlassOptics.derive(from: nightSkySample, isDark: true)
+        XCTAssertLessThan(darkNightOptics.interiorGlaze.blue, 0.08)
+        XCTAssertGreaterThan(darkNightOptics.interiorGlazeOpacity, 0.80)
+        XCTAssertGreaterThan(darkNightOptics.rimColor.blue, 0.55)
+        XCTAssertGreaterThan(darkNightOptics.primaryInk.red, 0.80)
+
+        // Neutral gray backdrop in Dark Clear still renders as smoked dark glass (not un-darkened gray).
+        let neutral = WidgetRGBColor(red: 0.45, green: 0.45, blue: 0.45)
+        let darkNeutralOptics = LiquidGlassOptics.derive(from: neutral, isDark: true)
+        XCTAssertGreaterThan(darkNeutralOptics.interiorGlazeOpacity, 0.80)
+        XCTAssertLessThan(darkNeutralOptics.interiorGlaze.red, 0.16)
+
+        // 2. Light Clear (`isDark: false`):
+        // Blue sky backdrop (45, 105, 167) -> luminous jewel blue + bright cyan-blue rim + light ink.
+        let blueSky = WidgetRGBColor(red: 45.0 / 255.0, green: 105.0 / 255.0, blue: 167.0 / 255.0)
+        let lightBlueOptics = LiquidGlassOptics.derive(from: blueSky, isDark: false)
+        XCTAssertLessThan(lightBlueOptics.interiorGlaze.red, blueSky.red * 0.5, "Blue saturation boost should pull red down cleanly")
+        XCTAssertGreaterThan(lightBlueOptics.interiorGlaze.blue, blueSky.blue, "Blue saturation boost should enrich blue channel")
+        XCTAssertGreaterThan(lightBlueOptics.interiorGlazeOpacity, 0.55)
+        XCTAssertGreaterThan(lightBlueOptics.rimColor.blue, 0.92, "Top/bottom specular rim should glow luminous sky-blue")
+        XCTAssertGreaterThan(lightBlueOptics.primaryInk.blue, 0.85, "Light Clear over medium-dark blue sky adapts to light ink")
+
+        // Bright white snow backdrop in Light Clear adapts to crisp dark ink.
+        let brightSnow = WidgetRGBColor(red: 0.92, green: 0.94, blue: 0.96)
+        let lightSnowOptics = LiquidGlassOptics.derive(from: brightSnow, isDark: false)
+        XCTAssertLessThan(lightSnowOptics.primaryInk.red, 0.30, "Light Clear over bright snow adapts to dark ink")
+
+        // Low-chroma plum backdrop (95, 66, 73) in Light Clear -> subtle glaze + rose-plum specular rim.
         let plum = WidgetRGBColor(red: 95.0 / 255.0, green: 66.0 / 255.0, blue: 73.0 / 255.0)
-        let plumOptics = LiquidGlassOptics.derive(from: plum, isDark: true)
+        let plumOptics = LiquidGlassOptics.derive(from: plum, isDark: false)
         XCTAssertLessThan(plumOptics.interiorGlazeOpacity, 0.25)
         XCTAssertGreaterThan(plumOptics.rimColor.red, plumOptics.rimColor.green)
         XCTAssertGreaterThan(plumOptics.rimColor.red, 0.70)
 
-        // Neutral gray backdrop -> zero artificial chromatic glaze.
-        let neutral = WidgetRGBColor(red: 0.45, green: 0.45, blue: 0.45)
-        let neutralOptics = LiquidGlassOptics.derive(from: neutral, isDark: true)
-        XCTAssertEqual(neutralOptics.interiorGlazeOpacity, 0.0, accuracy: 0.0001)
+        // Neutral gray backdrop in Light Clear -> zero artificial chromatic glaze.
+        let lightNeutralOptics = LiquidGlassOptics.derive(from: neutral, isDark: false)
+        XCTAssertEqual(lightNeutralOptics.interiorGlazeOpacity, 0.0, accuracy: 0.0001)
 
-        // ResolvedWidgetAppearance applies clearBackdropOptics only in Clear mode when transparency is enabled.
+        // ResolvedWidgetAppearance applies clearBackdropOptics in both Clear and Dark Clear when transparency is enabled.
         var clearCfg = DesktopWidgetConfiguration()
-        clearCfg.theme = .clear
-        clearCfg.clearTone = .dark
+        clearCfg.theme = .darkClear
         let clearResolved = ResolvedWidgetAppearance.resolve(
             configuration: clearCfg,
             system: .defaultDark,
             backdropColor: blueSky
         )
+        XCTAssertEqual(clearResolved.surfaceMode, .clear(isDark: true))
         XCTAssertNotNil(clearResolved.clearBackdropOptics)
 
         let reducedSys = SystemWidgetAppearanceSnapshot.parse(
