@@ -220,7 +220,7 @@ private struct MainBottomBar: View {
                     }
                 }
                 .frame(maxWidth: 360)
-                .help("All ten researched families are available; only kinds compatible with this scene are listed")
+                .help("Compatible cloud shapes are offered for each scene; named shapes are illustrative previews")
                 CloudDevelopmentPicker(model: model).frame(maxWidth: 360)
             }
             if model.isLivePreview, let issue = model.weatherIssue {

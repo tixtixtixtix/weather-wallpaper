@@ -9,17 +9,32 @@ IMPORTANT: This file was signed by Sparkle EdDSA. Any modifications require re-s
     <description>Signed software updates for Weather Wallpaper.</description>
     <language>en</language>
     <item>
+      <title>Version 1.2.0</title>
+      <pubDate>Thu, 17 Dec 2026 18:38:32 +0000</pubDate>
+      <sparkle:version>13</sparkle:version>
+      <sparkle:shortVersionString>1.2.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description sparkle:format="markdown">- Overhauled the cloud renderer with a fast 4-pass **6-way baked volumetric lightmap** Metal pipeline (`Clouds6Way`, `Towers6Way`, `Deck6Way`, and `CirrusMap`), delivering realistic multi-archetype cumulus formations, sweeping cirrus, and monumental convective towers at ~3 ms/frame (with legacy volumetric raymarching still available via `WEATHER_WALLPAPER_VOLUMETRIC_CLOUDS=1`)
+- Built true 3D sky-plane perspective projection across 12 compound multi-sprite cumulus clusters with asymmetrical billowing crests, flat condensation bases, trailing wispy fragments, opaque distant clouds fading smoothly into atmospheric horizon haze, luminous sky-tinted shadow bounce, sun-coherent 3D lighting, sunlit-ridge edge crisping, and tight forward-scattered silver linings
+- Combined rolling seamless overcast decks with a billowing multi-layer canopy and diffuse storm lighting for Overcast, Rain, Snow, and Thunderstorms (including 3D lightning relighting)
+- Added **Towering Cumulus** as a selectable **Clear → Cloud Shape** option and retired Altocumulus from preview selectors (preserving backwards-compatible decoding for saved preferences)
+- Upgraded **Moon &amp; Solar optics**: blended the unlit lunar shadow seamlessly into the foreground sky during day, dawn, and dusk with atmospheric limb tinting, added an always-visible soft solar bloom even behind thick clouds, and enabled full daytime 6-point diffraction spikes, spectral halo, and lens ghosts at dawn and dusk
+- Updated rendering, cloud-layer, and clock-continuity tests alongside asset credits and documentation</description>
+      <sparkle:fullReleaseNotesLink>https://github.com/tixtixtixtix/weather-wallpaper/releases/tag/v1.2.0</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.2.0/WeatherWallpaper-1.2.0.zip" length="34709348" type="application/octet-stream" sparkle:edSignature="zT/Jd4sF8r9UuqqB05cVYDYB05guIp9cS9opapjrGS/ARRpm3MOwLQr8+ekz4bb6Id4Te8i2uUyx7zP5k1h/Dg==" />
+    </item>
+    <item>
       <title>Version 1.1.1</title>
       <pubDate>Wed, 16 Dec 2026 08:08:57 +0000</pubDate>
       <sparkle:version>12</sparkle:version>
       <sparkle:shortVersionString>1.1.1</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <description sparkle:format="markdown">- Replaced **Dark Tinted** with **Dark Clear** in **Settings → Desktop Widget** and the widget right-click menu (automatically migrating any previously saved Dark Tinted preference)
-- Calibrated **Dark Clear** Liquid Glass optics to match macOS Tahoe&apos;s dark clear desktop widgets—deep jewel-saturated smoked glass tinted to the live wallpaper behind it, luminous wallpaper-tinted top/bottom specular bevels, and crisp pale silver foreground ink across both daytime and nighttime skies
+- Calibrated **Dark Clear** Liquid Glass optics to match macOS Tahoe's dark clear desktop widgets—deep jewel-saturated smoked glass tinted to the live wallpaper behind it, luminous wallpaper-tinted top/bottom specular bevels, and crisp pale silver foreground ink across both daytime and nighttime skies
 - Made **Clear** and **Dark Clear** explicit first-class theme choices and updated Light Clear foreground ink to adapt automatically between light and dark text based on backdrop luminance
 - Updated desktop widget unit tests covering Dark Clear, Light Clear adaptive ink, and legacy preference migration</description>
       <sparkle:fullReleaseNotesLink>https://github.com/tixtixtixtix/weather-wallpaper/releases/tag/v1.1.1</sparkle:fullReleaseNotesLink>
-      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.1.1/WeatherWallpaper-1.1.1.zip" length="13817456" type="application/octet-stream" sparkle:edSignature="ajh57P8lGx1B50kdZzoghjvkRQy9LyxOSWm9ylPTWPFfpw4mS3/WIG7ZeXguK3vWtA79hcOedAhYxNKHu9wcDw==" />
+      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.1.1/WeatherWallpaper-1.1.1.zip" length="13817456" type="application/octet-stream" sparkle:edSignature="ajh57P8lGx1B50kdZzoghjvkRQy9LyxOSWm9ylPTWPFfpw4mS3/WIG7ZeXguK3vWtA79hcOedAhYxNKHu9wcDw=="></enclosure>
     </item>
     <item>
       <title>Version 1.1.0</title>
@@ -123,6 +138,6 @@ IMPORTANT: This file was signed by Sparkle EdDSA. Any modifications require re-s
   </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: OccrAeU/7D6jfB3T/fMMQ/tBYLaujWk4vmNV7ptYSpPqj2qMf+9CQHaxPcVZOXziB2WMGcxiyPdCKZKgeSbYDA==
-length: 14061
+edSignature: mt65FtcjhrECuBBSOEUgM8fkYeSH3Q5TNyzoskc9CEeH6o4RpUpKNfmlreqXj/2HN4uQtnw63KIvQktiz40bDA==
+length: 16428
 -->

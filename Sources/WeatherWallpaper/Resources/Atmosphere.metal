@@ -711,19 +711,30 @@ float visibleSunV2(constant AtmosphereUniforms &u, texture2d<float> clouds) {
     float2 sun = float2(fract(u.celestial.x), u.celestial.y);
     float inFrame = smoothstep(-0.035,0.005,sun.y) * (1 - smoothstep(0.995,1.035,sun.y));
     float transmission = (1-clouds.sample(atmosphereSampler,sun,level(0)).a) * (1-u.atmosphere.w);
-    // Fair-weather clouds dim the optics continuously, not a disk-only switch.
-    // Gloomy weather disables glare via the scene permission, independently of
-    // this pixel's cloud opacity. Nearly opaque/opaque sources still extinguish it.
-    return transmission * smoothstep(0.015,0.12,transmission) * u.moonLight.w * u.atmosphere.x * inFrame;
+    // Full daytime diffraction spikes & lens flares during day, dawn, AND dusk!
+    float sunActive = smoothstep(0.03,0.18,u.atmosphere.x);
+    return transmission * smoothstep(0.015,0.12,transmission) * u.moonLight.w * sunActive * inFrame;
 }
 
-struct SolarAtmosphereVertex { float4 position [[position]]; float2 uv; float sunVisibility [[flat]]; };
+float visibleSunBloomV2(constant AtmosphereUniforms &u, texture2d<float> clouds) {
+    if (u.atmosphere.x <= 0.001 || u.atmosphere.w >= 0.999 || u.celestial.y < -0.035 || u.celestial.y > 1.035) return 0;
+    float2 sun = float2(fract(u.celestial.x), u.celestial.y);
+    float inFrame = smoothstep(-0.035,0.005,sun.y) * (1 - smoothstep(0.995,1.035,sun.y));
+    float transmission = (1-clouds.sample(atmosphereSampler,sun,level(0)).a) * (1-u.atmosphere.w);
+    float sunActive = smoothstep(0.03,0.18,u.atmosphere.x);
+    // Always preserve a soft blurred solar bloom even when the sun is behind heavy clouds.
+    float diffused = mix(0.30,1.0,transmission) * (1-u.atmosphere.w*0.72) * mix(0.62,1.0,u.moonLight.w);
+    return max(visibleSunV2(u,clouds), diffused * sunActive * inFrame);
+}
+
+struct SolarAtmosphereVertex { float4 position [[position]]; float2 uv; float sunVisibility [[flat]]; float sunBloom [[flat]]; };
 vertex SolarAtmosphereVertex solarAtmosphereVertex(uint id [[vertex_id]],constant AtmosphereUniforms &u [[buffer(0)]],
                                                   texture2d<float> clouds [[texture(3)]]) {
     float2 p = float2(id == 1 ? 3.0 : -1.0,id == 2 ? 3.0 : -1.0);
     // The same source sample was previously repeated at every output pixel.
     float visibility = u.options.w > 0.5 ? visibleSunV2(u,clouds) : 0;
-    return {float4(p,0,1),float2((p.x+1)*0.5,(1-p.y)*0.5),visibility};
+    float bloomVis   = u.options.w > 0.5 ? visibleSunBloomV2(u,clouds) : 0;
+    return {float4(p,0,1),float2((p.x+1)*0.5,(1-p.y)*0.5),visibility,bloomVis};
 }
 float solarOpticalScaleV2(constant AtmosphereUniforms &u) {
     // Portrait reference framing should not turn a height-scaled glare into an
@@ -770,16 +781,20 @@ float3 solarGlareTintV2(float radius, constant AtmosphereUniforms &u) {
 fragment float4 atmosphereEmission(SolarAtmosphereVertex in [[stage_in]], constant AtmosphereUniforms &u [[buffer(0)]],
                                    texture2d<float> clouds [[texture(3)]]) {
     float visibility = in.sunVisibility;
-    if (visibility <= 0) return float4(0);
+    float bloomVis = in.sunBloom;
+    if (visibility <= 0 && bloomVis <= 0) return float4(0);
     float2 delta = solarOpticalDeltaV2(in.uv,u);
     // Concentrate exposure in the center instead of a giant uniformly white veil.
-    // Existing reduced-resolution blur supplies the soft component of the rays.
+    // Existing reduced-resolution blur supplies the soft component of the rays and
+    // a continuous diffused halo even when the sun is behind heavy clouds.
     float r2 = dot(delta,delta);
     if (r2 > 0.46 * 0.46) return float4(0);
-    float core = exp(-r2/(0.020*0.020))*18;
-    float glow = exp(-r2/(0.055*0.055))*2.6 + exp(-r2/(0.150*0.150))*0.30;
+    float core = exp(-r2/(0.020*0.020))*18 * visibility
+               + exp(-r2/(0.048*0.048))*3.4 * max(0.0, bloomVis - visibility * 0.5);
+    float glow = (exp(-r2/(0.055*0.055))*2.6 + exp(-r2/(0.150*0.150))*0.34) * max(visibility, bloomVis);
     float3 tint = solarGlareTintV2(sqrt(r2),u);
-    return float4((float3(1.0,0.985,0.94)*core + tint*(glow+solarDiffractionV2(delta,u)*0.60))*visibility,0);
+    float3 directSpikes = tint * (solarDiffractionV2(delta,u) * 0.60 * visibility);
+    return float4(float3(1.0,0.985,0.94)*core + tint*glow + directSpikes, 0);
 }
 
 float3 lensFlareV2(float2 uv, constant AtmosphereUniforms &u, float visibility) {
@@ -846,8 +861,20 @@ float3 moonSurfaceV2(float2 uv, float3 sky, constant AtmosphereUniforms &u, text
     float earthshine = (1.0 - u.atmosphere.x) * (1.0 - u.celestial.z) * 0.030 * u.moon.z;
     surface += albedo * earthshine;
     float edge = saturate((1 - sqrt(r2)) * u.viewport.y * bodyRadius + 0.5);
-    float alpha = edge * u.moon.z * mix(1.0,limb * 0.65,u.atmosphere.x);
-    return mix(sky,surface + sky * u.atmosphere.x * 0.48,alpha);
+    // Foreground atmosphere sits IN FRONT of the Moon during day, dusk, and dawn:
+    //   - Shadowed lunar half is transparent (pure sky in front of it, zero black sticker!)
+    //   - Bright lunar half picks up subtle atmospheric blue (day) or warm golden-cream (dawn/dusk)
+    //   - Dark night keeps a solid lunar silhouette so background stars never shine through
+    float airFront = saturate(u.atmosphere.x * 1.35 + u.atmosphere.y * 1.25);
+    float3 dayMoonTint = mix(float3(1.0), float3(0.84, 0.92, 1.06), u.atmosphere.x * (1.0 - u.atmosphere.y * 0.65));
+    float3 twMoonTint  = float3(1.16, 0.88, 0.56);
+    float3 atmoTint    = mix(dayMoonTint, twMoonTint, u.atmosphere.y);
+    float airTransmit  = mix(1.0, 0.72, u.atmosphere.x * (1.0 - u.atmosphere.y * 0.55))
+                       * mix(1.0, 0.88, u.atmosphere.y);
+    float3 litAirMoon  = albedo * (lighting * 1.8) * atmoTint * airTransmit;
+    float3 dayTwResult = sky + litAirMoon * (edge * limb * u.moon.z);
+    float3 nightResult = mix(sky, surface, edge * u.moon.z);
+    return mix(nightResult, dayTwResult, airFront);
 }
 float3 starFieldV2(float2 uv, constant AtmosphereUniforms &u) {
     float2 p = uv * float2(u.viewport.w,1) * 125;
@@ -922,18 +949,17 @@ fragment float4 atmosphereComposite(SolarAtmosphereVertex in [[stage_in]], const
         sky = float3(mix(zenith,horizon,half(horizonWeight))) * (1 - u.clouds.z * 0.16 - u.weather.z * 0.24);
         if (day > 0.001) {
             float distance = length(celestialDeltaV2(uv,u.celestial.xy) * float2(u.viewport.w,1));
-            float3 sunlight = mix(float3(2.8,1.0,0.30),float3(2.8,2.55,2.05),day);
+            float3 sunlight = mix(float3(2.8,1.25,0.48),float3(2.8,2.55,2.05),smoothstep(0.22,0.80,day));
+            float sunStrength = smoothstep(0.03,0.18,day);
             if (u.moonLight.w > 0) {
-                sky += sunlight * exp(-distance * 5) * day * 0.07 * (1 - overcast * 0.75) * u.moonLight.w;
+                sky += sunlight * exp(-distance * 5) * sunStrength * 0.07 * (1 - overcast * 0.75) * u.moonLight.w;
             }
             float sunEdge = max(1 / u.viewport.y,0.0005);
             if (distance < u.rendering.w + sunEdge) {
-                // The weather, not a passing light cloud, selects the plain white button.
-                // Final cloud compositing still attenuates or hides the physical disk.
                 float filtered = 1-u.moonLight.w;
                 float3 diskLight = mix(sunlight,float3(2.8),filtered);
                 sky += diskLight * (4 * (1+filtered*1.8))
-                    * (1-smoothstep(u.rendering.w-sunEdge,u.rendering.w+sunEdge,distance)) * day;
+                    * (1-smoothstep(u.rendering.w-sunEdge,u.rendering.w+sunEdge,distance)) * sunStrength;
             }
         }
         float night = (1 - day) * (1 - twilight * 0.95);
@@ -962,10 +988,11 @@ fragment float4 atmosphereComposite(SolarAtmosphereVertex in [[stage_in]], const
     }
     if (u.options.w > 0.5) {
         float visibility = in.sunVisibility;
+        float bloomVis = in.sunBloom;
         bool hasLightning = u.lightning.z > 0.001;
-        float2 solarDelta = visibility > 0 ? solarOpticalDeltaV2(uv,u) : float2(0);
-        float solarR2 = visibility > 0 ? dot(solarDelta,solarDelta) : 1.0;
-        if (hasLightning || (visibility > 0 && (u.rendering.z >= 1.5 || solarR2 < 0.48 * 0.48))) {
+        float2 solarDelta = (visibility > 0 || bloomVis > 0) ? solarOpticalDeltaV2(uv,u) : float2(0);
+        float solarR2 = (visibility > 0 || bloomVis > 0) ? dot(solarDelta,solarDelta) : 1.0;
+        if (hasLightning || (bloomVis > 0 && (u.rendering.z >= 1.5 || solarR2 < 0.48 * 0.48))) {
             sky += bloom.sample(atmosphereSampler,uv).rgb * 0.48;
         }
         if (visibility > 0) {

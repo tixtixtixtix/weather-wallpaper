@@ -32,17 +32,20 @@ public struct CloudLayerCoverage: Codable, Equatable, Sendable {
 
 public enum CloudGenus: String, CaseIterable, Codable, Identifiable, Sendable {
     case cirrus, cirrocumulus, cirrostratus, altocumulus, altostratus
-    case nimbostratus, stratocumulus, stratus, cumulus, cumulonimbus
+    case nimbostratus, stratocumulus, stratus, cumulus, cumulonimbus, toweringCumulus
     public var id: String { rawValue }
     public var title: String {
-        if self == .cumulus { return "Raised Stratocumulus" }
-        return rawValue.prefix(1).uppercased() + rawValue.dropFirst()
+        switch self {
+        case .cumulus: return "Raised Stratocumulus"
+        case .toweringCumulus: return "Towering Cumulus"
+        default: return rawValue.prefix(1).uppercased() + rawValue.dropFirst()
+        }
     }
 
     public static func eligiblePreviews(for kind: WeatherKind) -> [CloudGenus] {
         switch kind {
-        case .clear: [.cirrus, .cirrocumulus, .cirrostratus]
-        case .partlyCloudy, .windy: [.cirrus, .cirrocumulus, .cirrostratus, .altocumulus, .altostratus, .stratocumulus, .cumulus]
+        case .clear: [.cirrus, .cirrocumulus, .cirrostratus, .toweringCumulus]
+        case .partlyCloudy, .windy: [.cirrus, .cirrocumulus, .cirrostratus, .altostratus, .stratocumulus, .cumulus]
         case .cloudy: [.cirrostratus, .altostratus, .stratocumulus, .stratus]
         case .rain, .sleet: [.nimbostratus]
         case .snow: [.nimbostratus, .stratus]
@@ -97,13 +100,20 @@ public struct CloudPresentation: Equatable, Sendable {
         case .stratus:
             value.shape = SIMD4(0.90,0.50,0.50,1); value.erosion = 0.015; value.density = 30
         case .altocumulus:
-            value.shape = SIMD4(1.80,0.75,2.3,0.35); value.erosion = 0.06; value.density = 34
+            // Retained Codable key for backward compatibility; maps cleanly to stratocumulus styling.
+            value.shape = SIMD4(1.05,0.70,0.85,0.65); value.erosion = 0.055
         case .altostratus:
             value.shape = SIMD4(1.80,0.65,0.65,0.90); value.erosion = 0.015; value.density = 28
         case .nimbostratus:
             value.shape = SIMD4(1.05,1.1,0.60,0.90); value.erosion = 0.035; value.density = 30; value.opaque = 1
         case .cumulonimbus:
             value.shape = SIMD4(1.05,1.8,0.85,0.25); value.erosion = 0.035; value.density = 32; value.opaque = 1
+        case .toweringCumulus:
+            // Monumental soaring Cumulus Congestus columns against an otherwise clear sky.
+            value.volumeFraction = 0
+            value.highFraction = 0.16
+            value.upperStyle = SIMD3(1, 0, 0)
+            value.convection = SIMD2(1, 0.55)
         }
         return value
     }
@@ -147,7 +157,7 @@ public struct CloudPresentation: Equatable, Sendable {
             if snapshot.kind != .thunderstorm && value.opaque == 0 && ![51,53,55,56,57,77].contains(code) && snapshot.kind != .fog {
                 // Continuous morphology weights avoid genus-flapping around a threshold.
                 let lower = interpolate(generic,profile(.stratocumulus),progress: Float((low - 0.45) / 0.35))
-                let upper = interpolate(profile(.altocumulus),profile(.altostratus),progress: Float((middle - 0.55) / 0.30))
+                let upper = interpolate(profile(.stratocumulus),profile(.altostratus),progress: Float((middle - 0.55) / 0.30))
                 let lowDominance = max((low - middle + 0.10) / 0.20,(low - 0.50) / 0.20)
                 let selected = interpolate(upper,lower,progress: Float(lowDominance))
                 value.shape = selected.shape; value.erosion = selected.erosion; value.density = selected.density

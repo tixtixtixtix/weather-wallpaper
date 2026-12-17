@@ -42,6 +42,7 @@ public struct SceneState: Equatable, Sendable {
             case .cirrostratus: scene.cloud = 0.75
             case .altocumulus: scene.cloud = 0.52
             case .altostratus: scene.cloud = 0.82
+            case .toweringCumulus: scene.cloud = 0.65
             default: break
             }
         }

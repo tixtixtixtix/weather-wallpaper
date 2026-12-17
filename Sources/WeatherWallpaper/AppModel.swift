@@ -984,7 +984,7 @@ final class AppModel {
             && (preferences.lightningEnabled ?? true)
         policy.bloom = preferences.bloomEnabled ?? true
         policy.bloomDownsample = efficient ? 8 : 4
-        policy.cloudDownsample = efficient ? 4 : 2
+        policy.cloudDownsample = policy.cloudRenderMode == .baked6Way ? (efficient ? 2 : 1) : (efficient ? 4 : 2)
         policy.cloudSteps = efficient ? 20 : 48
         policy.meteorSpeed = Float(max(0.25, min(2.5, meteorSpeed)))
         policy.permitsMeteors = preferences.meteorsEnabled ?? true

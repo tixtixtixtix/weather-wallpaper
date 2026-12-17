@@ -13,7 +13,7 @@ A native macOS live-wallpaper app with persistent menu-bar weather, powered by S
 
 ## Highlights
 
-- **Real-time Metal atmosphere:** Shared 128³ volumetric 3D cloud field, distant cirrus, ten WMO-inspired preview cloud families, convective towers (*Towering Cumulus* and *Developing Thunderstorm*), golden/blue-hour lighting, snow, sleet, and fog.
+- **Real-time Metal atmosphere:** Offline-baked 6-way volumetric cloud lightmaps relit dynamically in linear HDR (with 3D perspective cumulus clusters, backlit silver lining, atmospheric horizon haze, sweeping high cirrus, billowing storm canopies, and monumental portrait convective towers for *Towering Cumulus* and *Developing Thunderstorm*), plus golden/blue-hour lighting, snow, sleet, and fog.
 - **Solar optics, lightning & astronomy:** Rotating six-point sun diffraction spikes with MPS Gaussian bloom, three-tier branching stepped-leader fractal lightning (128-segment trunk, up to 640 segments with tiled GPU rendering), topocentric 2048×1024 NASA/LROC moon across all eight phases, tinted stars, and shooting stars.
 - **Layered rain & widget collisions:** Up to 5,200 multi-depth raindrops and up to 24 configurable rounded widget areas where drops splash off widget tops.
 - **Moonlit notch haze:** Subtle nighttime atmospheric mist near the display notch (*Compact* or *Expanded* layout, adjustable intensity, desktop-only).

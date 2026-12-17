@@ -57,6 +57,8 @@ final class SceneCompositor {
     private var lightningKey: LightningCacheKey?
     private var cachedCloudUniforms: ShaderUniforms?
     private var cachedCloudSize: (width: Int, height: Int)?
+    private var cachedCloudMode: CloudRenderMode?
+    private let defaultCloudRenderMode: CloudRenderMode
     private(set) var cloudReuseCount = 0
 
     var allocatedTransientBytes: Int {
@@ -96,7 +98,8 @@ final class SceneCompositor {
          atmospherePipeline: MTLRenderPipelineState? = nil, atmosphereEmissionPipeline: MTLRenderPipelineState? = nil,
          particlePipeline: MTLRenderPipelineState? = nil, usesQuadStrips: Bool = true,
          useLightCache: Bool = SceneCompositor.defaultLightCacheEnabled,
-         useCloudHistory: Bool = SceneCompositor.defaultCloudHistoryEnabled) {
+         useCloudHistory: Bool = SceneCompositor.defaultCloudHistoryEnabled,
+         cloudRenderMode: CloudRenderMode = RenderPolicy.defaultCloudRenderMode) {
         self.resources = resources
         self.cloudPipelineOverride = cloudPipeline
         self.convectiveCloudPipelineOverride = convectiveCloudPipeline ?? cloudPipeline
@@ -104,6 +107,7 @@ final class SceneCompositor {
         self.atmospherePipeline = atmospherePipeline ?? resources.atmospherePipeline
         self.atmosphereEmissionPipeline = atmosphereEmissionPipeline ?? resources.atmosphereEmissionPipeline
         self.particlePipeline = particlePipeline ?? resources.particlePipeline
+        self.defaultCloudRenderMode = cloudRenderMode
         quadPrimitive = usesQuadStrips ? .triangleStrip : .triangle
         quadVertexCount = usesQuadStrips ? 4 : 6
         permitsLightCache = useLightCache && cloudPipeline == nil
@@ -134,6 +138,7 @@ final class SceneCompositor {
         lightDepth = nil
         cachedCloudUniforms = nil
         cachedCloudSize = nil
+        cachedCloudMode = nil
         frameHistory?.invalidate()
         lightningSegmentBuffer = nil
         lightningTileBuffer = nil
@@ -279,8 +284,9 @@ final class SceneCompositor {
             && abs(a.z - b.z) <= tolerance && abs(a.w - b.w) <= tolerance
     }
 
-    private func canReuseCloudTarget(_ u: ShaderUniforms, width: Int, height: Int) -> Bool {
+    private func canReuseCloudTarget(_ u: ShaderUniforms, width: Int, height: Int, mode: CloudRenderMode) -> Bool {
         guard let cached = cachedCloudUniforms,
+              cachedCloudMode == mode,
               let size = cachedCloudSize, size.width == width, size.height == height else { return false }
         let now = Double(u.clock.x) + Double(u.viewport.z)
         let then = Double(cached.clock.x) + Double(cached.viewport.z)
@@ -304,10 +310,65 @@ final class SceneCompositor {
         return true
     }
 
+    /// Computes the exact same continuous deck blend weight as `bakedDeckWeight` in `BakedClouds.metal`
+    /// so we avoid loading or drawing the overcast deck pass on clear / fair skies.
+    nonisolated static func bakedDeckWeight(for u: ShaderUniforms) -> Float {
+        func smoothstep(_ edge0: Float, _ edge1: Float, _ x: Float) -> Float {
+            let t = max(0, min(1, (x - edge0) / max(0.00001, edge1 - edge0)))
+            return t * t * (3 - 2 * t)
+        }
+        let coverDeck = smoothstep(0.70, 0.90, u.cloudStructure.z)
+        let sheetDeck = smoothstep(0.72, 0.95, u.morphology.w) * smoothstep(0.20, 0.55, u.cloudStructure.z)
+        let wetDeck   = smoothstep(0.15, 0.55, u.clouds.z) * smoothstep(0.35, 0.70, u.cloudStructure.z)
+        let opDeck    = u.cloudStructure.w * smoothstep(0.30, 0.65, u.cloudStructure.z)
+        return max(0, min(1, max(max(coverDeck, sheetDeck), max(wetDeck, opDeck))))
+    }
+
+    /// Encodes the back-to-front 6-way baked volumetric cloud draws into an already-cleared `.rgba16Float` pass:
+    ///   1. High ice clouds (Cirrus / Cirrocumulus / Cirrostratus)
+    ///   2. Monumental portrait Towering Cumulus / Developing Thunderstorm columns
+    ///   3. Seamless 6-way overcast / stratus / nimbostratus / storm ceiling deck
+    ///   4. Blurred distant base clouds + upper-sky clumped banks or R2 overcast banks
+    static func encodeBakedCloudDraws(into encoder: MTLRenderCommandEncoder,
+                                      uniforms: inout ShaderUniforms,
+                                      resources: MetalResources) {
+        let stride = MemoryLayout<ShaderUniforms>.stride
+        if uniforms.clouds.w > 0.001 {
+            encoder.setRenderPipelineState(resources.bakedCirrusPipeline)
+            encoder.setFragmentBytes(&uniforms, length: stride, index: 0)
+            encoder.setFragmentTexture(resources.cirrusMap, index: 0)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        }
+        if uniforms.convection.x > 0.001 {
+            encoder.setRenderPipelineState(resources.bakedTowerPipeline)
+            encoder.setVertexBytes(&uniforms, length: stride, index: 0)
+            encoder.setFragmentBytes(&uniforms, length: stride, index: 0)
+            encoder.setFragmentTexture(resources.tower6WayPosAtlas, index: 0)
+            encoder.setFragmentTexture(resources.tower6WayNegAtlas, index: 1)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: 3)
+        }
+        if bakedDeckWeight(for: uniforms) > 0.001 {
+            encoder.setRenderPipelineState(resources.bakedDeckPipeline)
+            encoder.setFragmentBytes(&uniforms, length: stride, index: 0)
+            encoder.setFragmentTexture(resources.deck6WayPosMap, index: 0)
+            encoder.setFragmentTexture(resources.deck6WayNegMap, index: 1)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        }
+        if uniforms.cloudStructure.z > 0.02 {
+            encoder.setRenderPipelineState(resources.bakedSpritePipeline)
+            encoder.setVertexBytes(&uniforms, length: stride, index: 0)
+            encoder.setFragmentBytes(&uniforms, length: stride, index: 0)
+            encoder.setFragmentTexture(resources.cloud6WayPosAtlas, index: 0)
+            encoder.setFragmentTexture(resources.cloud6WayNegAtlas, index: 1)
+            encoder.setFragmentTexture(resources.noiseVolume, index: 2)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: 36)
+        }
+    }
+
     func encode(into texture: MTLTexture, buffer: MTLCommandBuffer, uniforms input: ShaderUniforms,
                 meteor: MeteorAppearance? = nil, framesPerSecond: Int = 30, animated: Bool = true,
                 widget: WidgetRainLayoutUniforms = .disabled, haze inputHaze: MoonlitHazeUniforms = .disabled,
-                allowCloudReuse: Bool = false) {
+                allowCloudReuse: Bool = false, cloudMode: CloudRenderMode? = nil) {
         defer {
             // Reuse the descriptor objects, never retain drawables/retired targets.
             finalPass.colorAttachments[0].texture = nil
@@ -319,8 +380,15 @@ final class SceneCompositor {
         uniforms.upperStyle.w = 0
         prepareLightning(uniforms)
         var cloudLayer = resources.blackTexture
-        if uniforms.rendering.z > 0.5 && (uniforms.cloudStructure.z > 0.075 || uniforms.clouds.w > 0.001 || uniforms.convection.x > 0.001) {
-            let divisor = max(2, min(8, Int(uniforms.rendering.y)))
+        let hasCloudWork = uniforms.rendering.z > 0.5 && (uniforms.cloudStructure.z > 0.075 || uniforms.clouds.w > 0.001 || uniforms.convection.x > 0.001)
+        if hasCloudWork {
+            let forceVolumetric = cloudPipelineOverride != nil || convectiveCloudPipelineOverride != nil
+                || iceCloudPipelineOverride != nil || permitsLightCache || frameHistory != nil
+                || uniforms.rendering.z >= 1.5
+            let activeMode: CloudRenderMode = forceVolumetric ? .volumetric : (cloudMode ?? defaultCloudRenderMode)
+            let divisor = activeMode == .baked6Way
+                ? max(1, min(4, Int(uniforms.rendering.y)))
+                : max(2, min(8, Int(uniforms.rendering.y)))
             let width = max(1, texture.width / divisor), height = max(1, texture.height / divisor)
             if cloudTarget?.width != width || cloudTarget?.height != height {
                 let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float,
@@ -331,11 +399,37 @@ final class SceneCompositor {
                 cloudTarget?.label = "Linear cloud scattering + opacity"
                 cachedCloudUniforms = nil
                 cachedCloudSize = nil
+                cachedCloudMode = nil
             }
             if let cloudTarget {
-                if allowCloudReuse && animated && frameHistory == nil && canReuseCloudTarget(uniforms, width: width, height: height) {
+                if allowCloudReuse && animated && (activeMode == .baked6Way || frameHistory == nil)
+                    && canReuseCloudTarget(uniforms, width: width, height: height, mode: activeMode) {
                     cloudLayer = cloudTarget
                     cloudReuseCount += 1
+                } else if activeMode == .baked6Way {
+                    lightDepth = nil
+                    frameHistory?.invalidate()
+                    let pass = cloudPass
+                    pass.colorAttachments[0].texture = cloudTarget
+                    pass.colorAttachments[1].texture = nil
+                    pass.colorAttachments[0].loadAction = .clear
+                    pass.colorAttachments[0].storeAction = .store
+                    if let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) {
+                        encoder.label = "Baked 6-way volumetric clouds"
+                        if usesBottomFadeScissor {
+                            let activeHeight = min(height, Int(ceil(Double(height) * 0.84)) + 1)
+                            encoder.setScissorRect(MTLScissorRect(x: 0, y: 0, width: width, height: activeHeight))
+                        }
+                        Self.encodeBakedCloudDraws(into: encoder, uniforms: &uniforms, resources: resources)
+                        encoder.endEncoding()
+                        cloudLayer = cloudTarget
+                        cachedCloudUniforms = uniforms
+                        cachedCloudSize = (width, height)
+                        cachedCloudMode = .baked6Way
+                    } else {
+                        cachedCloudUniforms = nil; cachedCloudSize = nil; cachedCloudMode = nil
+                        uniforms.rendering.z = 0
+                    }
                 } else {
                 // Sparse skies don't amortize a 3D cache build. Reserve it for
                 // extensive decks; broken clouds keep exact bounded light probes.
@@ -414,28 +508,32 @@ final class SceneCompositor {
                     if destination === cloudTarget {
                         cachedCloudUniforms = uniforms
                         cachedCloudSize = (width, height)
+                        cachedCloudMode = .volumetric
                     } else {
                         cachedCloudUniforms = nil
                         cachedCloudSize = nil
+                        cachedCloudMode = nil
                     }
                     if historyReady, let frameHistory {
                         if reuse { frameHistory.recordReuse() } else { frameHistory.recordFresh(uniforms) }
                         frameHistory.trackCompletion(of: buffer)
                     }
-                } else { frameHistory?.invalidate(); cachedCloudUniforms = nil; cachedCloudSize = nil; uniforms.rendering.z = 0 }
+                } else { frameHistory?.invalidate(); cachedCloudUniforms = nil; cachedCloudSize = nil; cachedCloudMode = nil; uniforms.rendering.z = 0 }
                 }
-            } else { frameHistory?.invalidate(); cachedCloudUniforms = nil; cachedCloudSize = nil; uniforms.rendering.z = 0 } // Keep the previous renderer as an allocation fallback.
+            } else { frameHistory?.invalidate(); cachedCloudUniforms = nil; cachedCloudSize = nil; cachedCloudMode = nil; uniforms.rendering.z = 0 } // Keep the previous renderer as an allocation fallback.
         } else {
             cloudTarget = nil
             lightDepth = nil
             cachedCloudUniforms = nil
             cachedCloudSize = nil
+            cachedCloudMode = nil
             frameHistory?.invalidate()
         }
         var light = resources.blackTexture
+        // Always enable blurred sun bloom whenever the sun is on-screen during day/dawn/dusk
+        // (even behind heavy clouds!), plus whenever lightning is active.
         let needsBloom = uniforms.options.w > 0 && (uniforms.lightning.z > 0.001
-            || (uniforms.atmosphere.x > 0.01 && (uniforms.cloudStructure.z < 0.995 || uniforms.cloudStructure.w < 0.5)
-                && (uniforms.rendering.z < 0.5 || uniforms.moonLight.w > 0)
+            || (uniforms.atmosphere.x > 0.01 && uniforms.atmosphere.w < 0.999
                 && uniforms.celestial.y > (uniforms.rendering.z > 0.5 ? -0.035 : -0.04)
                 && uniforms.celestial.y < (uniforms.rendering.z > 0.5 ? 1.035 : 1.04)))
         if needsBloom {

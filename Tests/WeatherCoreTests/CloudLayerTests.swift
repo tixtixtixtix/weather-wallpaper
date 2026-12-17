@@ -82,7 +82,7 @@ final class CloudLayerTests: XCTestCase {
     }
 
     func testDevelopmentPreviewsAreSubtypesAndBlendContinuously() {
-        XCTAssertEqual(CloudGenus.allCases.count,10)
+        XCTAssertEqual(CloudGenus.allCases.count,11)
         for (development,kind) in [(CloudDevelopment.toweringCumulus,WeatherKind.partlyCloudy),(.developingThunderstorm,.thunderstorm)] {
             let scene = SceneState.preview(kind: kind,time: .day,cloudDevelopment: development)
             XCTAssertEqual(scene.cloudPresentation,CloudPresentation.developing(development))
@@ -158,13 +158,27 @@ final class CloudLayerTests: XCTestCase {
         XCTAssertEqual(CloudPresentation.interpolate(before,after,progress: 1), after)
     }
 
-    func testAllTenFamiliesHaveExplicitCompatiblePreviews() {
-        XCTAssertEqual(CloudGenus.allCases.count, 10)
-        for genus in CloudGenus.allCases {
-            let kind = WeatherKind.allCases.first { CloudGenus.eligiblePreviews(for: $0).contains(genus) }!
+    func testAllActiveFamiliesHaveExplicitCompatiblePreviewsAndLegacyAltocumulusDecodes() throws {
+        XCTAssertEqual(CloudGenus.allCases.count, 11)
+        for kind in WeatherKind.allCases {
+            XCTAssertFalse(CloudGenus.eligiblePreviews(for: kind).contains(.altocumulus),
+                           "Altocumulus should not appear in preview pickers")
+        }
+        XCTAssertTrue(CloudGenus.eligiblePreviews(for: .clear).contains(.toweringCumulus),
+                      "Clear skies should offer Towering Cumulus as a selectable cloud shape")
+        let clearTower = SceneState.preview(kind: .clear, time: .day, cloudGenus: .toweringCumulus)
+        XCTAssertEqual(clearTower.cloudPresentation?.convection.x, 1)
+        XCTAssertEqual(clearTower.cloudPresentation?.volumeFraction, 0)
+        XCTAssertEqual(clearTower.cloud, 0.65, accuracy: 0.001)
+        for genus in CloudGenus.allCases where genus != .altocumulus {
+            let kind = try XCTUnwrap(WeatherKind.allCases.first { CloudGenus.eligiblePreviews(for: $0).contains(genus) })
             let scene = SceneState.preview(kind: kind,time: .day,cloudGenus: genus)
             XCTAssertEqual(scene.cloudPresentation, CloudPresentation.profile(genus))
         }
+        // Retained Codable key decodes cleanly for users upgrading from older versions.
+        let decoded = try JSONDecoder().decode(CloudGenus.self, from: Data("\"altocumulus\"".utf8))
+        XCTAssertEqual(decoded, .altocumulus)
+        XCTAssertEqual(CloudPresentation.profile(.altocumulus), CloudPresentation.profile(.stratocumulus))
         let rain = SceneState.preview(kind: .rain,time: .day,cloudGenus: .cirrocumulus)
         XCTAssertEqual(rain.cloudPresentation, CloudPresentation.profile(.nimbostratus), "An incompatible preview request is ignored")
     }

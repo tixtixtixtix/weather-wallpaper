@@ -1,6 +1,11 @@
 import Foundation
 import WeatherCore
 
+enum CloudRenderMode: Equatable, Sendable {
+    case baked6Way
+    case volumetric
+}
+
 struct RenderPolicy: Equatable {
     var framesPerSecond = 30
     var maximumDimension: CGFloat = 2560
@@ -18,6 +23,14 @@ struct RenderPolicy: Equatable {
         #endif
     }
 
+    static var defaultCloudRenderMode: CloudRenderMode {
+        #if DEBUG || SWIFT_PACKAGE
+        ProcessInfo.processInfo.environment["WEATHER_WALLPAPER_VOLUMETRIC_CLOUDS"] == "1" ? .volumetric : .baked6Way
+        #else
+        .baked6Way
+        #endif
+    }
+
     private static var defaultPanoramicClouds: Bool {
         #if DEBUG || SWIFT_PACKAGE
         ProcessInfo.processInfo.environment["WEATHER_WALLPAPER_PANORAMA_REVIEW"] == "1"
@@ -26,9 +39,10 @@ struct RenderPolicy: Equatable {
         #endif
     }
 
-    // Retain the previous renderer for controlled A/B comparisons, not as a battery downgrade.
+    // Retain the legacy sky renderer for controlled A/B comparisons, not as a battery downgrade.
     var volumetricClouds = RenderPolicy.defaultVolumetricClouds
-    var cloudDownsample = 2
+    var cloudRenderMode = RenderPolicy.defaultCloudRenderMode
+    var cloudDownsample = RenderPolicy.defaultCloudRenderMode == .baked6Way ? 1 : 2
     var cloudSteps = 48
     var meteorSpeed: Float = 1
     var permitsMeteors = true

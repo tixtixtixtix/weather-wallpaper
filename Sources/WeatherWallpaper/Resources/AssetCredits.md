@@ -12,9 +12,13 @@ Credit: NASA's Scientific Visualization Studio. The photographic mosaic is deriv
 Use subject to NASA's media guidelines: https://www.nasa.gov/nasa-brand-center/images-and-media/
 No NASA logo is used. NASA does not endorse this application. The rendering, illumination and calculated sky positions are this app's work, not a NASA-produced image of current conditions.
 
-## Cloud atlas
+## Baked 6-way volumetric cloud lightmaps
 
-`CloudAtlas.png`: sixteen original formations in one 1536 × 1536 atlas: feathered cirrus, stratocumulus, cumulus, and rain/anvil banks. Generated offline with `Scripts/GenerateClouds.swift` and `Scripts/CloudBaker.metal`. Wisps use offline anisotropic artwork; lower formations use offline volumetric rendering. The previous/comparison renderer draws these as 24 layered instances, without runtime ray marching. No Apple imagery or extracted system assets are included.
+`Clouds6Way_POS.png` / `Clouds6Way_NEG.png` (4096 × 2048, 32 cohesive formations), `Towers6Way_POS.png` / `Towers6Way_NEG.png` (2048 × 1024, 4 portrait thermal-plume convective towers), `Deck6Way_POS.png` / `Deck6Way_NEG.png` (1024 × 1024 seamless overcast/storm ceiling), and `CirrusMap.png` (2048 × 1024 seamless cirrus wisps and ice veil): original offline volumetric simulations baked from 6 orthogonal light axes using `Scripts/GenerateClouds.swift` and `Scripts/CloudBaker.metal` with zero third-party tools. Dynamic directional relighting, backlit silver lining, and lightning illumination are evaluated in linear light at runtime (`BakedClouds.metal`). No Apple imagery or extracted system assets are included.
+
+## Legacy cloud atlas
+
+`CloudAtlas.png`: sixteen original formations in one 1536 × 1536 atlas retained only for the legacy comparison renderer (`WEATHER_WALLPAPER_LEGACY_SKY=1`). No Apple imagery or extracted system assets are included.
 
 ## Hybrid atmosphere
 

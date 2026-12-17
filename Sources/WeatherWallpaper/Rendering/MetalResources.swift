@@ -28,7 +28,6 @@ final class MetalResources {
     let moonAlbedo: MTLTexture
     let blackTexture: MTLTexture
     let noiseVolume: MTLTexture
-    let volumeCloudPipeline: MTLRenderPipelineState
     let atmospherePipeline: MTLRenderPipelineState
     let atmosphereEmissionPipeline: MTLRenderPipelineState
     let emptyLightDepth: MTLTexture
@@ -36,7 +35,24 @@ final class MetalResources {
     private let bundle: Bundle
     let cloudHistoryBudget = CloudHistoryBudget()
 
-    /// Rare and specialized pipelines compile on demand so launch only compiles the core render path.
+    /// Production 6-way baked volumetric cloud pipelines (premultiplied linear HDR .rgba16Float).
+    lazy var bakedCirrusPipeline: MTLRenderPipelineState = (try? makeBakedCloudPipeline(vertex: "bakedCloudFullscreenVertex", fragment: "bakedCirrusFragment", blended: false)) ?? atmosphereEmissionPipeline
+    lazy var bakedTowerPipeline: MTLRenderPipelineState = (try? makeBakedCloudPipeline(vertex: "bakedTowerVertex", fragment: "bakedTowerFragment", blended: true)) ?? atmosphereEmissionPipeline
+    lazy var bakedDeckPipeline: MTLRenderPipelineState = (try? makeBakedCloudPipeline(vertex: "bakedCloudFullscreenVertex", fragment: "bakedDeckFragment", blended: true)) ?? atmosphereEmissionPipeline
+    lazy var bakedSpritePipeline: MTLRenderPipelineState = (try? makeBakedCloudPipeline(vertex: "bakedCloudSpriteVertex", fragment: "bakedCloudSpriteFragment", blended: true)) ?? atmosphereEmissionPipeline
+
+    /// Lazy on-demand 6-way baked textures (clear skies allocate 0 MiB of cloud VRAM;
+    /// towers and overcast deck load only when those weather regimes become active).
+    lazy var cloud6WayPosAtlas: MTLTexture = loadBakedTexture("Clouds6Way_POS")
+    lazy var cloud6WayNegAtlas: MTLTexture = loadBakedTexture("Clouds6Way_NEG")
+    lazy var tower6WayPosAtlas: MTLTexture = loadBakedTexture("Towers6Way_POS")
+    lazy var tower6WayNegAtlas: MTLTexture = loadBakedTexture("Towers6Way_NEG")
+    lazy var deck6WayPosMap: MTLTexture = loadBakedTexture("Deck6Way_POS")
+    lazy var deck6WayNegMap: MTLTexture = loadBakedTexture("Deck6Way_NEG")
+    lazy var cirrusMap: MTLTexture = loadBakedTexture("CirrusMap")
+
+    /// Volumetric raymarcher & specialized pipelines compile on demand (opt-in debug/comparison mode).
+    lazy var volumeCloudPipeline: MTLRenderPipelineState = (try? makeAtmospherePipeline("volumeCloudFragment", format: .rgba16Float)) ?? atmosphereEmissionPipeline
     lazy var convectiveCloudPipeline: MTLRenderPipelineState = (try? makeAtmospherePipeline("volumeCloudFragment", format: .rgba16Float, convection: true)) ?? volumeCloudPipeline
     lazy var iceCloudPipeline: MTLRenderPipelineState = (try? makeAtmospherePipeline("volumeCloudFragment", format: .rgba16Float, volume: false)) ?? volumeCloudPipeline
     lazy var bankCloudPipeline: MTLRenderPipelineState = (try? makeAtmospherePipeline("volumeCloudFragment", format: .rgba16Float, billow: 0)) ?? volumeCloudPipeline
@@ -127,6 +143,33 @@ final class MetalResources {
                                          reprojectIce: pipeline("reprojectCloudFragment",depth: false,volume: false))
     }
 
+    private func loadBakedTexture(_ name: String) -> MTLTexture {
+        guard let url = bundle.url(forResource: name, withExtension: "png") else { return blackTexture }
+        let loader = MTKTextureLoader(device: device)
+        return (try? loader.newTexture(URL: url, options: [
+            .SRGB: false,
+            .generateMipmaps: true,
+            .textureStorageMode: MTLStorageMode.private.rawValue
+        ])) ?? blackTexture
+    }
+
+    private func makeBakedCloudPipeline(vertex: String, fragment: String, blended: Bool) throws -> MTLRenderPipelineState {
+        let descriptor = MTLRenderPipelineDescriptor()
+        descriptor.label = "Baked 6-way cloud · \(fragment)"
+        descriptor.vertexFunction = library.makeFunction(name: vertex)
+        descriptor.fragmentFunction = library.makeFunction(name: fragment)
+        guard let color = descriptor.colorAttachments[0] else { throw RenderingError.allocationFailed }
+        color.pixelFormat = .rgba16Float
+        if blended {
+            color.isBlendingEnabled = true
+            color.sourceRGBBlendFactor = .one
+            color.destinationRGBBlendFactor = .oneMinusSourceAlpha
+            color.sourceAlphaBlendFactor = .one
+            color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        }
+        return try device.makeRenderPipelineState(descriptor: descriptor)
+    }
+
     private func makeAtmospherePipeline(_ fragment: String, format: MTLPixelFormat, convection: Bool = false, volume: Bool = true, billow: UInt32 = 1) throws -> MTLRenderPipelineState {
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.label = fragment
@@ -190,12 +233,20 @@ final class MetalResources {
         if let compiled = try? device.makeDefaultLibrary(bundle: bundle) {
             library = compiled
         } else if let url = bundle.url(forResource: "Sky", withExtension: "metal"),
-                  let atmosphere = bundle.url(forResource: "Atmosphere", withExtension: "metal") {
+                  let atmosphere = bundle.url(forResource: "Atmosphere", withExtension: "metal"),
+                  let bakedClouds = bundle.url(forResource: "BakedClouds", withExtension: "metal") {
             // SwiftPM copies Metal source; the shipping Xcode app uses a precompiled metallib.
-            let source = try [url, atmosphere].map { try String(contentsOf: $0, encoding: .utf8) }.joined(separator: "\n")
+            let source = try [url, atmosphere, bakedClouds].map { try String(contentsOf: $0, encoding: .utf8) }.joined(separator: "\n")
             library = try device.makeLibrary(source: source, options: nil)
         } else { throw RenderingError.missingShaders }
         self.library = library
+
+        // Verify required baked 6-way artwork is bundled without eagerly allocating VRAM on clear skies.
+        for artwork in ["Clouds6Way_POS", "Clouds6Way_NEG", "Towers6Way_POS", "Towers6Way_NEG", "Deck6Way_POS", "Deck6Way_NEG", "CirrusMap"] {
+            guard bundle.url(forResource: artwork, withExtension: "png") != nil else {
+                throw RenderingError.missingArtwork(artwork)
+            }
+        }
 
         let loader = MTKTextureLoader(device: device)
         func texture(_ name: String, extension ext: String, srgb: Bool) throws -> MTLTexture {
@@ -232,7 +283,6 @@ final class MetalResources {
             descriptor.colorAttachments[0].pixelFormat = format
             return try device.makeRenderPipelineState(descriptor: descriptor)
         }
-        volumeCloudPipeline = try buildAtmospherePipeline("volumeCloudFragment", format: .rgba16Float)
         self.atmospherePipeline = try buildAtmospherePipeline("atmosphereComposite", format: .bgra8Unorm_srgb)
         atmosphereEmissionPipeline = try buildAtmospherePipeline("atmosphereEmission", format: .rgba16Float)
 

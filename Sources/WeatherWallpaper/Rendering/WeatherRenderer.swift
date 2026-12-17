@@ -425,7 +425,8 @@ final class WeatherRenderer: NSObject, MTKViewDelegate {
                             widget: widgetCache.uniforms(areas: policy.widgetRainAreas,screenHeight: Float(view.bounds.height),
                                 guide: policy.showsWidgetGuide,animated: policy.animated && !policy.suspended),
                             haze: haze,
-                            allowCloudReuse: policy.animated && !policy.suspended && !transitioning)
+                            allowCloudReuse: policy.animated && !policy.suspended && !transitioning,
+                            cloudMode: policy.cloudRenderMode)
         if useCompletionSemaphore {
             let semaphore = inFlight
             buffer.addCompletedHandler { _ in semaphore.signal() }

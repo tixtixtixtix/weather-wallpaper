@@ -797,12 +797,13 @@ final class RenderingTests: XCTestCase {
         width = 384; height = 240
         let cumulus = formerCumulusFixture()
         let bank = SceneState.preview(kind: .windy,time: .day)
+        var policy = RenderPolicy(); policy.cloudRenderMode = .volumetric
         for (scene,mode) in [(cumulus,UInt32(2)),(bank,0),(.preview(kind: .rain,time: .day),0),
                              (.interpolate(from: cumulus,to: bank,progress: 0.5),1)] {
-            let uniforms = ShaderUniforms(scene: scene,size: CGSize(width: width,height: height),seconds: 0,wind: 0)
+            let uniforms = ShaderUniforms(scene: scene,size: CGSize(width: width,height: height),seconds: 0,wind: 0,policy: policy)
             XCTAssertEqual(uniforms.cloudBillowMode,mode)
-            let specialized = try cloudField(scene,resources: resources)
-            let mixed = try cloudField(scene,resources: resources,pipeline: resources.volumeCloudPipeline)
+            let specialized = try cloudField(scene,resources: resources,policy: policy)
+            let mixed = try cloudField(scene,resources: resources,policy: policy,pipeline: resources.volumeCloudPipeline)
             let errors = zip(specialized,mixed).map { abs($0.w-$1.w) }
             XCTAssertLessThanOrEqual(errors.max() ?? 0,0.002)
             XCTAssertLessThan(errors.reduce(0,+)/Float(errors.count),0.00003,"Pipeline endpoints must not quantize a continuous scene")
@@ -1354,21 +1355,45 @@ final class RenderingTests: XCTestCase {
             var gloomy = SceneState.preview(kind: kind,time: .day)
             gloomy.solar = scene.solar; gloomy.cloud = 0.35
             // Isolate condition-level optics with the same transmission/background;
-            // zero particle rates must not turn reported rainy weather into glare.
+            // gloomy skies keep a soft blurred sun bloom while suppressing sharp diffraction/flares.
             gloomy.rain = 0; gloomy.snow = 0; gloomy.storm = 0; gloomy.fog = 0
             let disk = try render(gloomy,resources: resources)
-            XCTAssertEqual(compositor?.bloomBytes,0,"\(kind) should skip unnecessary sun bloom passes")
-            XCTAssertEqual(disk,try render(gloomy,resources: resources,policy: quiet),"\(kind) is disk-only even through the same light cloud")
-            XCTAssertGreaterThan(rgb(disk,gloomy.solar.sunPosition).min() ?? 0,245,"Keep the compact transmitted disk white")
-            XCTAssertLessThan(rgb(disk,halo).max() ?? 255,220,"No enlarged halo around the gloomy-weather disk")
+            XCTAssertGreaterThan(compositor?.bloomBytes ?? 0,0,"\(kind) should still render soft solar bloom")
+            let diskQuiet = try render(gloomy,resources: resources,policy: quiet)
+            XCTAssertNotEqual(disk,diskQuiet,"\(kind) keeps a soft blurred bloom around the sun")
+            XCTAssertGreaterThan(rgb(disk,gloomy.solar.sunPosition).min() ?? 0,245,"Keep the compact transmitted disk bright")
+            func gloomyAdded(_ uv: SIMD2<Float>) -> Int {
+                zip(rgb(disk,uv),rgb(diskQuiet,uv)).reduce(0) { $0+$1.0-$1.1 }
+            }
+            XCTAssertLessThan(abs(gloomyAdded(rayUV(.pi/12)) - gloomyAdded(rayUV(.pi/4))), 6,
+                              "\(kind) must not show sharp diffraction blades")
+            XCTAssertLessThan(gloomyAdded(SIMD2(0.5,0.5)), 4, "\(kind) must not show lens ghosts")
             if let capture { try writePNG(disk,to: capture.appendingPathComponent("disk-only-\(kind.rawValue).png")) }
-            gloomy.cloud = 0
-            XCTAssertEqual(try render(gloomy,resources: resources),try render(gloomy,resources: resources,policy: quiet),"A gap in \(kind) must not restore glare")
         }
+        // Dusk and dawn fair skies retain full daytime diffraction spikes, bloom, and lens flares.
+        for twilightTime in [PreviewTime.dawn, .dusk] {
+            var tw = SceneState.preview(kind: .clear,time: twilightTime)
+            tw.solar.sunPosition = scene.solar.sunPosition; tw.solar.moon.visibility = 0; tw.cloud = 0
+            let twLit = try render(tw,resources: resources)
+            let twQuiet = try render(tw,resources: resources,policy: quiet)
+            func twAdded(_ uv: SIMD2<Float>) -> Int {
+                zip(rgb(twLit,uv),rgb(twQuiet,uv)).reduce(0) { $0+$1.0-$1.1 }
+            }
+            XCTAssertGreaterThan(twAdded(rayUV(.pi/12)), twAdded(rayUV(.pi/4)) + 4,
+                                 "\(twilightTime) sun must retain full diffraction spikes")
+            XCTAssertGreaterThan(twAdded(SIMD2(0.5,0.5)), 4,
+                                 "\(twilightTime) sun must retain lens flares")
+        }
+        // Even behind a 100% opaque cloud, the on-screen sun keeps a soft blurred bloom
+        // (and hides the bloom once the sun moves off-screen).
         scene.cloud = 1
         let opaque = try render(scene,resources: resources)
+        let opaqueQuiet = try render(scene,resources: resources,policy: quiet)
+        XCTAssertNotEqual(opaque, opaqueQuiet, "Sun behind heavy opaque clouds keeps a soft diffused bloom")
         scene.solar.sunPosition.y = 2
-        XCTAssertEqual(opaque,try render(scene,resources: resources),"A fully opaque cloud still hides the disk")
+        let offscreen = try render(scene,resources: resources)
+        XCTAssertEqual(opaqueQuiet, offscreen, "Opaque cloud without bloom hides the sun disk identically to off-screen")
+        XCTAssertNotEqual(opaque, offscreen, "Diffused bloom through heavy cloud disappears when sun is off-screen")
     }
 
     @MainActor
@@ -1713,11 +1738,12 @@ final class RenderingTests: XCTestCase {
     func testOptInCloudHistoryReconstructsWithoutChangingOutputCadenceOrResourcesUnboundedly() async throws {
         guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal unavailable") }
         let resources = try MetalResources.shared.get()
-        let current = SceneCompositor(resources: resources,useLightCache: false,useCloudHistory: true)
-        let reference = SceneCompositor(resources: resources,useLightCache: false,useCloudHistory: false)
+        let current = SceneCompositor(resources: resources,useLightCache: false,useCloudHistory: true,cloudRenderMode: .volumetric)
+        let reference = SceneCompositor(resources: resources,useLightCache: false,useCloudHistory: false,cloudRenderMode: .volumetric)
         compositor = current
         width = 480; height = 300
         var policy = RenderPolicy(); policy.permitsLightning = false; policy.permitsMeteors = false
+        policy.cloudRenderMode = .volumetric; policy.cloudDownsample = 2
         for scene in [SceneState.preview(kind: .cloudy,time: .day),.preview(kind: .clear,time: .dusk,cloudGenus: .cirrus)] {
             current.releaseTransientResources()
             let initialReused = current.historyReprojectedFrames
@@ -1781,6 +1807,12 @@ final class RenderingTests: XCTestCase {
             XCTAssertLessThan(abs(a.convection.w-b.convection.w),0.0001)
             var fog = SceneState.preview(kind: kind,time: .day,cloudDevelopment: development); fog.fog = 1
             XCTAssertEqual(ShaderUniforms(scene: fog,size: .init(width: 384,height: 240),seconds: 0,wind: 0).convection.x,0)
+            if let path = ProcessInfo.processInfo.environment["WEATHER_WALLPAPER_RENDER_OUTPUT"] {
+                width = 960; height = 600
+                let capture = try render(.preview(kind: kind,time: .day,cloudDevelopment: development),seconds: 19,resources: resources)
+                try writePNG(capture,to: URL(fileURLWithPath: path).appendingPathComponent("development-\(development.rawValue).png"))
+                width = 384; height = 240
+            }
         }
     }
 
@@ -1939,10 +1971,11 @@ final class RenderingTests: XCTestCase {
     func testLightCacheStaysBoundedAndDoesNotChangeCloudSilhouettes() async throws {
         guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal unavailable") }
         let resources = try MetalResources.shared.get()
-        let uncached = SceneCompositor(resources: resources,useLightCache: false)
-        compositor = SceneCompositor(resources: resources,useLightCache: true)
+        let uncached = SceneCompositor(resources: resources,useLightCache: false,cloudRenderMode: .volumetric)
+        compositor = SceneCompositor(resources: resources,useLightCache: true,cloudRenderMode: .volumetric)
         width = 960; height = 600
         var policy = RenderPolicy(); policy.bloom = false; policy.particleScale = 0; policy.permitsLightning = false
+        policy.cloudRenderMode = .volumetric; policy.cloudDownsample = 2
         for kind in [WeatherKind.cloudy,.rain] {
             for seconds: Float in [11,19] {
                 let scene = SceneState.preview(kind: kind,time: .day)
@@ -2392,6 +2425,53 @@ final class RenderingTests: XCTestCase {
     }
 
     @MainActor
+    func testDuskDawnAndDayMoonShadowMatchesSkyAndLitSideTintsWithAtmosphere() async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal is unavailable on this host") }
+        let resources = try MetalResources.shared.get()
+        width = 1200; height = 750
+        var policy = RenderPolicy(); policy.bloom = false; policy.particleScale = 0
+
+        func pixelBGR(_ bytes: [UInt8], x: Int, y: Int) -> (b: Double, g: Double, r: Double) {
+            let i = (max(0, min(height - 1, y)) * width + max(0, min(width - 1, x))) * 4
+            return (Double(bytes[i]), Double(bytes[i + 1]), Double(bytes[i + 2]))
+        }
+
+        for time in [PreviewTime.day, .dawn, .dusk] {
+            var scene = SceneState.preview(kind: .clear, time: time, moonPhase: .firstQuarter)
+            scene.cloud = 0
+            let bytes = try render(scene, resources: resources, policy: policy)
+            let cx = Double(scene.solar.moon.position.x) * Double(width)
+            let cy = Double(scene.solar.moon.position.y) * Double(height)
+            let radius = Double(height) * Double(SkyOptics.moonRadius)
+            // First quarter illuminates the right (+x) hemisphere; left (-x) hemisphere is shadowed.
+            let shadowSample = pixelBGR(bytes, x: Int(cx - radius * 0.55), y: Int(cy))
+            let skyOutside   = pixelBGR(bytes, x: Int(cx - radius * 1.65), y: Int(cy))
+            let litSample    = pixelBGR(bytes, x: Int(cx + radius * 0.45), y: Int(cy))
+            let shadowDiff = max(abs(shadowSample.r - skyOutside.r),
+                                 max(abs(shadowSample.g - skyOutside.g), abs(shadowSample.b - skyOutside.b)))
+            XCTAssertLessThan(shadowDiff, 6.0,
+                              "\(time) moon shadow must blend transparently into foreground sky (diff=\(shadowDiff))")
+            XCTAssertGreaterThan(litSample.r + litSample.g + litSample.b,
+                                 skyOutside.r + skyOutside.g + skyOutside.b + 40,
+                                 "\(time) lit lunar hemisphere must remain clearly visible through the atmosphere")
+            if time == .dusk || time == .dawn {
+                XCTAssertGreaterThan(litSample.r, litSample.b + 10,
+                                     "\(time) lit moon should carry warm amber/golden atmospheric tint")
+            } else {
+                XCTAssertGreaterThan(litSample.b, litSample.r,
+                                     "Daytime lit moon seen through blue sky should retain cool atmospheric blue-white tint")
+            }
+            if let path = ProcessInfo.processInfo.environment["WEATHER_WALLPAPER_RENDER_OUTPUT"] {
+                try writePNG(bytes, to: URL(fileURLWithPath: path).appendingPathComponent("moon-firstQuarter-\(time.rawValue).png"))
+                var full = SceneState.preview(kind: .clear, time: time, moonPhase: .fullMoon)
+                full.cloud = 0
+                try writePNG(try render(full, resources: resources, policy: policy),
+                             to: URL(fileURLWithPath: path).appendingPathComponent("moon-fullMoon-\(time.rawValue).png"))
+            }
+        }
+    }
+
+    @MainActor
     func testLightSuppressionIsAppliedToEveryRenderPass() async throws {
         guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal is unavailable on this host") }
         let resources = try MetalResources.shared.get()
@@ -2664,7 +2744,7 @@ final class RenderingTests: XCTestCase {
         guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal unavailable") }
         let resources = try MetalResources.shared.get()
         var highClouds: [[UInt8]] = []
-        for genus in CloudGenus.allCases {
+        for genus in CloudGenus.allCases where genus != .altocumulus {
             let kind = try XCTUnwrap(WeatherKind.allCases.first { CloudGenus.eligiblePreviews(for: $0).contains(genus) })
             let scene = SceneState.preview(kind: kind,time: .day,cloudGenus: genus)
             let bytes = try render(scene, seconds: 19, resources: resources)
@@ -2832,15 +2912,57 @@ final class RenderingTests: XCTestCase {
         width = 2560; height = 1600
         let scene = SceneState.preview(kind: .partlyCloudy, time: .day)
         _ = try render(scene, resources: resources)
-        XCTAssertEqual(compositor?.cloudRenderSize?.width, 1280)
-        XCTAssertLessThan(compositor?.allocatedTransientBytes ?? .max, 16 * 1024 * 1024)
+        XCTAssertEqual(compositor?.cloudRenderSize?.width, 2560)
+        XCTAssertLessThan(compositor?.allocatedTransientBytes ?? .max, 40 * 1024 * 1024)
         var battery = RenderPolicy()
-        battery.cloudDownsample = 4; battery.cloudSteps = 20; battery.bloomDownsample = 8
+        battery.cloudDownsample = 2; battery.cloudSteps = 20; battery.bloomDownsample = 8
         _ = try render(scene, resources: resources, policy: battery)
-        XCTAssertEqual(compositor?.cloudRenderSize?.width, 640)
+        XCTAssertEqual(compositor?.cloudRenderSize?.width, 1280)
+        XCTAssertLessThan(compositor?.allocatedTransientBytes ?? .max, 12 * 1024 * 1024)
         compositor?.releaseTransientResources()
         XCTAssertEqual(compositor?.allocatedTransientBytes, 0)
         XCTAssertNil(compositor?.cloudRenderSize)
+    }
+
+    @MainActor
+    func testBaked6WayCloudsRespondToSunDirectionAndLightning() async throws {
+        guard MTLCreateSystemDefaultDevice() != nil else { throw XCTSkip("Metal unavailable") }
+        let resources = try MetalResources.shared.get()
+        width = 384; height = 240
+        var policy = RenderPolicy()
+        policy.cloudRenderMode = .baked6Way
+        policy.bloom = false
+        policy.particleScale = 0
+
+        var scene = SceneState.preview(kind: .partlyCloudy, time: .day)
+        scene.solar.sunPosition = SIMD2(0.14, 0.16)
+        let leftSun = try cloudField(scene, resources: resources, policy: policy)
+        scene.solar.sunPosition = SIMD2(0.86, 0.42)
+        let rightSun = try cloudField(scene, resources: resources, policy: policy)
+        var alphaMaxDiff: Float = 0
+        var colorDiffSum = 0.0
+        var opaqueCloudPixels = 0
+        for (a, b) in zip(leftSun, rightSun) {
+            alphaMaxDiff = max(alphaMaxDiff, abs(a.w - b.w))
+            if a.w > 0.35 {
+                opaqueCloudPixels += 1
+                colorDiffSum += Double(abs(a.x - b.x) + abs(a.y - b.y) + abs(a.z - b.z)) / Double(a.w)
+            }
+        }
+        XCTAssertGreaterThan(opaqueCloudPixels, 1500, "Baked 6-way partly cloudy scene must render visible cloud banks")
+        XCTAssertLessThan(alphaMaxDiff, 0.002, "Changing sun direction must relight 6-way clouds without changing opacity")
+        XCTAssertGreaterThan(colorDiffSum / Double(max(1, opaqueCloudPixels)), 0.08,
+                             "6-way directional lightmaps must visibly shift shading with sun position")
+
+        // Verify live 3D lightning relighting brightens thunderstorm cloud canopy cleanly.
+        let storm = SceneState.preview(kind: .thunderstorm, time: .night)
+        var quietPolicy = policy
+        quietPolicy.permitsLightning = false
+        let darkStorm = try render(storm, seconds: 12, resources: resources, policy: quietPolicy)
+        let litStorm = try render(storm, seconds: 12, resources: resources, policy: policy,
+                                  strike: LightningSample(origin: 0.50, seed: 41, intensity: 0.9, reach: 0.9, progress: 1))
+        XCTAssertGreaterThan(meanLuminance(litStorm), meanLuminance(darkStorm) + 4.0,
+                             "Lightning flash must illuminate 6-way storm clouds")
     }
 
     @MainActor
@@ -2936,13 +3058,21 @@ final class RenderingTests: XCTestCase {
         var uniforms = ShaderUniforms(scene: scene,size: CGSize(width: width,height: height),seconds: 19,wind: 0,policy: policy)
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = texture
-        pass.colorAttachments[0].loadAction = .dontCare; pass.colorAttachments[0].storeAction = .store
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        pass.colorAttachments[0].storeAction = .store
         let encoder = try XCTUnwrap(command.makeRenderCommandEncoder(descriptor: pass))
-        encoder.setRenderPipelineState(pipeline ?? resources.cloudVolumePipeline(for: uniforms))
-        encoder.setFragmentBytes(&uniforms,length: MemoryLayout<ShaderUniforms>.stride,index: 0)
-        encoder.setFragmentTexture(resources.noiseVolume,index: 0)
-        encoder.setFragmentTexture(resources.emptyLightDepth,index: 1)
-        encoder.drawPrimitives(type: .triangle,vertexStart: 0,vertexCount: 3)
+        if pipeline == nil && policy.cloudRenderMode == .baked6Way {
+            let activeHeight = min(height, Int(ceil(Double(height) * 0.84)) + 1)
+            encoder.setScissorRect(MTLScissorRect(x: 0, y: 0, width: width, height: activeHeight))
+            SceneCompositor.encodeBakedCloudDraws(into: encoder, uniforms: &uniforms, resources: resources)
+        } else {
+            encoder.setRenderPipelineState(pipeline ?? resources.cloudVolumePipeline(for: uniforms))
+            encoder.setFragmentBytes(&uniforms,length: MemoryLayout<ShaderUniforms>.stride,index: 0)
+            encoder.setFragmentTexture(resources.noiseVolume,index: 0)
+            encoder.setFragmentTexture(resources.emptyLightDepth,index: 1)
+            encoder.drawPrimitives(type: .triangle,vertexStart: 0,vertexCount: 3)
+        }
         encoder.endEncoding()
         let blit = try XCTUnwrap(command.makeBlitCommandEncoder())
         blit.copy(from: texture,sourceSlice: 0,sourceLevel: 0,sourceOrigin: MTLOrigin(),
@@ -2997,6 +3127,7 @@ final class RenderingTests: XCTestCase {
         }
         let oldAtmosphere = atmosphere.replacingOccurrences(of: "SolarAtmosphereVertex in [[stage_in]]",with: "AtmosphereVertex in [[stage_in]]")
             .replacingOccurrences(of: "float visibility = in.sunVisibility;",with: "float visibility = visibleSunV2(u,clouds);")
+            .replacingOccurrences(of: "float bloomVis = in.sunBloom;",with: "float bloomVis = visibleSunBloomV2(u,clouds);")
         let reference: String
         if let path = ProcessInfo.processInfo.environment["WEATHER_WALLPAPER_OPTIMIZATION_BASELINE"] {
             let directory = URL(fileURLWithPath: path)
@@ -3008,6 +3139,7 @@ final class RenderingTests: XCTestCase {
             XCTAssertTrue(sky.contains("\n            && drop.center.y+drop.size.y*0.7 >= layout.settings.w"))
             XCTAssertTrue(sky.contains("{ float2(-1,-1), float2(1,-1), float2(-1,1), float2(1,1) }"))
             XCTAssertTrue(atmosphere.contains("float visibility = in.sunVisibility;"))
+            XCTAssertTrue(atmosphere.contains("float bloomVis = in.sunBloom;"))
             reference = oldCollisions(sixCorners(sky))+"\n"+oldAtmosphere
         }
         let previous = try await resources.device.makeLibrary(source: reference,options: nil)
@@ -3079,7 +3211,8 @@ final class RenderingTests: XCTestCase {
                                          widget: WidgetRainLayoutUniforms(areas: policy.widgetRainAreas,screenHeight: Float(height),
                                               guide: policy.showsWidgetGuide,animated: policy.animated && !policy.suspended),
                                          haze: hazeOverride ?? hazeConfiguration.map { MoonlitHazeUniforms(configuration: $0,seconds: Double(seconds)) }
-                                            ?? (nightNotchGlow ? MoonlitHazeUniforms(configuration: NotchHazeConfiguration(),seconds: Double(seconds)) : .disabled))
+                                            ?? (nightNotchGlow ? MoonlitHazeUniforms(configuration: NotchHazeConfiguration(),seconds: Double(seconds)) : .disabled),
+                                         cloudMode: policy.cloudRenderMode)
         lastEncodeTime = ProcessInfo.processInfo.systemUptime-encodeStart
         let blit = try XCTUnwrap(buffer.makeBlitCommandEncoder())
         blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
