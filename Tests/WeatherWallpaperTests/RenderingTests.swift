@@ -1324,23 +1324,29 @@ final class RenderingTests: XCTestCase {
             return (0..<3).map { Int(image[index+$0]) }
         }
         let halo = scene.solar.sunPosition+SIMD2(0.06,0)
-        XCTAssertGreaterThan(zip(rgb(clear,halo),rgb(clearQuiet,halo)).reduce(0) { $0+$1.0-$1.1 },80)
+        let clearHalo = zip(rgb(clear,halo),rgb(clearQuiet,halo)).reduce(0) { $0+$1.0-$1.1 }
+        XCTAssertGreaterThan(clearHalo,80)
         scene.cloud = 0.35
         let filtered = try render(scene,resources: resources)
         let filteredQuiet = try render(scene,resources: resources,policy: quiet)
         XCTAssertNotEqual(filtered,filteredQuiet,"A passing partly-cloudy layer must keep bloom/diffraction/flares")
         let filteredHalo = zip(rgb(filtered,halo),rgb(filteredQuiet,halo)).reduce(0) { $0+$1.0-$1.1 }
-        let clearHalo = zip(rgb(clear,halo),rgb(clearQuiet,halo)).reduce(0) { $0+$1.0-$1.1 }
-        XCTAssertGreaterThan(filteredHalo,20,"Retain noticeable glare through a light cloud")
-        XCTAssertLessThan(filteredHalo,clearHalo,"The cloud should still attenuate glare")
+        XCTAssertGreaterThan(filteredHalo,80,"Retain full radial sun glow through a passing cloud")
+        func clearAdded(_ uv: SIMD2<Float>) -> Int {
+            zip(rgb(clear,uv),rgb(clearQuiet,uv)).reduce(0) { $0+$1.0-$1.1 }
+        }
         func added(_ uv: SIMD2<Float>) -> Int {
             zip(rgb(filtered,uv),rgb(filteredQuiet,uv)).reduce(0) { $0+$1.0-$1.1 }
         }
         func rayUV(_ angle: Float) -> SIMD2<Float> {
             scene.solar.sunPosition+SIMD2(cos(angle)*Float(height)/Float(width),sin(angle))*0.14
         }
-        XCTAssertGreaterThan(added(rayUV(.pi/12)),added(rayUV(.pi/4))+4,"Diffraction must survive a passing light cloud, not just bloom")
+        let clearRayContrast = clearAdded(rayUV(.pi/12)) - clearAdded(rayUV(.pi/4))
+        let filteredRayContrast = added(rayUV(.pi/12)) - added(rayUV(.pi/4))
+        XCTAssertGreaterThan(filteredRayContrast,4,"Diffraction must survive a passing light cloud, not just bloom")
+        XCTAssertLessThan(filteredRayContrast,clearRayContrast,"A passing cloud should attenuate sharp diffraction spikes")
         XCTAssertGreaterThan(added(SIMD2(0.5,0.5)),6,"Retain the lens-ghost trail through a passing light cloud")
+        let offAxisGhostRadius = scene.solar.sunPosition+SIMD2(0.25*Float(height)/Float(width),0)
         let capture = ProcessInfo.processInfo.environment["WEATHER_WALLPAPER_WEATHER_SUN_REVIEW"].map { URL(fileURLWithPath: $0) }
         if let capture {
             try writePNG(clear,to: capture.appendingPathComponent("fair-clear-source.png"))
@@ -1355,19 +1361,21 @@ final class RenderingTests: XCTestCase {
             var gloomy = SceneState.preview(kind: kind,time: .day)
             gloomy.solar = scene.solar; gloomy.cloud = 0.35
             // Isolate condition-level optics with the same transmission/background;
-            // gloomy skies keep a soft blurred sun bloom while suppressing sharp diffraction/flares.
+            // gloomy skies keep the full radial sun glow while suppressing sharp diffraction/flares.
             gloomy.rain = 0; gloomy.snow = 0; gloomy.storm = 0; gloomy.fog = 0
             let disk = try render(gloomy,resources: resources)
-            XCTAssertGreaterThan(compositor?.bloomBytes ?? 0,0,"\(kind) should still render soft solar bloom")
+            XCTAssertGreaterThan(compositor?.bloomBytes ?? 0,0,"\(kind) should still render solar bloom")
             let diskQuiet = try render(gloomy,resources: resources,policy: quiet)
-            XCTAssertNotEqual(disk,diskQuiet,"\(kind) keeps a soft blurred bloom around the sun")
+            XCTAssertNotEqual(disk,diskQuiet,"\(kind) keeps the normal radial bloom around the sun")
             XCTAssertGreaterThan(rgb(disk,gloomy.solar.sunPosition).min() ?? 0,245,"Keep the compact transmitted disk bright")
             func gloomyAdded(_ uv: SIMD2<Float>) -> Int {
                 zip(rgb(disk,uv),rgb(diskQuiet,uv)).reduce(0) { $0+$1.0-$1.1 }
             }
+            XCTAssertGreaterThan(gloomyAdded(halo),80,"\(kind) should keep the same radial glow strength as the normal sun")
             XCTAssertLessThan(abs(gloomyAdded(rayUV(.pi/12)) - gloomyAdded(rayUV(.pi/4))), 6,
                               "\(kind) must not show sharp diffraction blades")
-            XCTAssertLessThan(gloomyAdded(SIMD2(0.5,0.5)), 4, "\(kind) must not show lens ghosts")
+            XCTAssertLessThan(abs(gloomyAdded(SIMD2(0.5,0.5)) - gloomyAdded(offAxisGhostRadius)), 4,
+                              "\(kind) must not show directional lens ghosts")
             if let capture { try writePNG(disk,to: capture.appendingPathComponent("disk-only-\(kind.rawValue).png")) }
         }
         // Dusk and dawn fair skies retain full daytime diffraction spikes, bloom, and lens flares.
@@ -1384,12 +1392,19 @@ final class RenderingTests: XCTestCase {
             XCTAssertGreaterThan(twAdded(SIMD2(0.5,0.5)), 4,
                                  "\(twilightTime) sun must retain lens flares")
         }
-        // Even behind a 100% opaque cloud, the on-screen sun keeps a soft blurred bloom
-        // (and hides the bloom once the sun moves off-screen).
+        // Behind a 100% opaque cloud, the on-screen sun keeps the exact same radial glow
+        // without diffraction spikes or lens ghosts (and hides once off-screen).
         scene.cloud = 1
         let opaque = try render(scene,resources: resources)
         let opaqueQuiet = try render(scene,resources: resources,policy: quiet)
-        XCTAssertNotEqual(opaque, opaqueQuiet, "Sun behind heavy opaque clouds keeps a soft diffused bloom")
+        func opaqueAdded(_ uv: SIMD2<Float>) -> Int {
+            zip(rgb(opaque,uv),rgb(opaqueQuiet,uv)).reduce(0) { $0+$1.0-$1.1 }
+        }
+        XCTAssertGreaterThan(opaqueAdded(halo), 80, "Sun behind heavy opaque clouds keeps full radial bloom")
+        XCTAssertLessThan(abs(opaqueAdded(rayUV(.pi/12)) - opaqueAdded(rayUV(.pi/4))), 6,
+                          "Sun behind heavy opaque clouds must not show diffraction spikes")
+        XCTAssertLessThan(abs(opaqueAdded(SIMD2(0.5,0.5)) - opaqueAdded(offAxisGhostRadius)), 4,
+                          "Sun behind heavy opaque clouds must not show lens ghosts")
         scene.solar.sunPosition.y = 2
         let offscreen = try render(scene,resources: resources)
         XCTAssertEqual(opaqueQuiet, offscreen, "Opaque cloud without bloom hides the sun disk identically to off-screen")

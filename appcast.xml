@@ -9,6 +9,17 @@ IMPORTANT: This file was signed by Sparkle EdDSA. Any modifications require re-s
     <description>Signed software updates for Weather Wallpaper.</description>
     <language>en</language>
     <item>
+      <title>Version 1.2.1</title>
+      <pubDate>Fri, 18 Dec 2026 19:04:18 +0000</pubDate>
+      <sparkle:version>14</sparkle:version>
+      <sparkle:shortVersionString>1.2.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description sparkle:format="markdown">- Unified the behind-clouds and cloudy/storm sun bloom in `Atmosphere.metal` to match the normal sun&apos;s full-strength MPS Gaussian bloom core, wide atmospheric scatter aureole, and warm natural solar disk across day, dawn, and dusk—excluding only diffraction spikes, lens flares, and the spectral rainbow ring
+- Updated solar optics regression tests in `RenderingTests.swift` verifying full-strength spike-free and flare-free radial bloom behind opaque and gloomy clouds</description>
+      <sparkle:fullReleaseNotesLink>https://github.com/tixtixtixtix/weather-wallpaper/releases/tag/v1.2.1</sparkle:fullReleaseNotesLink>
+      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.2.1/WeatherWallpaper-1.2.1.zip" length="34709433" type="application/octet-stream" sparkle:edSignature="bZXHsvi/IlhNTb5u1F+MUNY7+cVxLaxEuRI+p2DOZsPz+hI9mk/soT13IFDsB0C1jHdE5JtAbybyu5PQ1IVCBQ==" />
+    </item>
+    <item>
       <title>Version 1.2.0</title>
       <pubDate>Thu, 17 Dec 2026 18:38:32 +0000</pubDate>
       <sparkle:version>13</sparkle:version>
@@ -21,7 +32,7 @@ IMPORTANT: This file was signed by Sparkle EdDSA. Any modifications require re-s
 - Upgraded **Moon &amp; Solar optics**: blended the unlit lunar shadow seamlessly into the foreground sky during day, dawn, and dusk with atmospheric limb tinting, added an always-visible soft solar bloom even behind thick clouds, and enabled full daytime 6-point diffraction spikes, spectral halo, and lens ghosts at dawn and dusk
 - Updated rendering, cloud-layer, and clock-continuity tests alongside asset credits and documentation</description>
       <sparkle:fullReleaseNotesLink>https://github.com/tixtixtixtix/weather-wallpaper/releases/tag/v1.2.0</sparkle:fullReleaseNotesLink>
-      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.2.0/WeatherWallpaper-1.2.0.zip" length="34709348" type="application/octet-stream" sparkle:edSignature="zT/Jd4sF8r9UuqqB05cVYDYB05guIp9cS9opapjrGS/ARRpm3MOwLQr8+ekz4bb6Id4Te8i2uUyx7zP5k1h/Dg==" />
+      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.2.0/WeatherWallpaper-1.2.0.zip" length="34709348" type="application/octet-stream" sparkle:edSignature="zT/Jd4sF8r9UuqqB05cVYDYB05guIp9cS9opapjrGS/ARRpm3MOwLQr8+ekz4bb6Id4Te8i2uUyx7zP5k1h/Dg=="></enclosure>
     </item>
     <item>
       <title>Version 1.1.1</title>
@@ -123,21 +134,9 @@ IMPORTANT: This file was signed by Sparkle EdDSA. Any modifications require re-s
       <sparkle:fullReleaseNotesLink>https://github.com/tixtixtixtix/weather-wallpaper/releases/tag/v1.0.4</sparkle:fullReleaseNotesLink>
       <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.0.4/WeatherWallpaper-1.0.4.zip" length="12361380" type="application/octet-stream" sparkle:edSignature="ZEKCvgjC4/4BneU/5sPfz4qaUC/GLvRiVeU1RlPq3nmr4QFLi5uRw8kRJMJUB3oMla/MlPUssjmJYxC3Rcx8BA=="></enclosure>
     </item>
-    <item>
-      <title>Version 1.0.3</title>
-      <pubDate>Sun, 06 Dec 2026 13:40:16 +0000</pubDate>
-      <sparkle:version>4</sparkle:version>
-      <sparkle:shortVersionString>1.0.3</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <description sparkle:format="markdown">- Migrated in-app updates to Sparkle 2 with EdDSA-signed appcast and pre-extraction archive verification
-- Added gentle update reminders for menu-bar mode and **Check for Updates…** to the menu-bar right-click menu
-- Simplified desktop occlusion handling and migrated time formatting to Foundation `Date.VerbatimFormatStyle`</description>
-      <sparkle:fullReleaseNotesLink>https://github.com/tixtixtixtix/weather-wallpaper/releases/tag/v1.0.3</sparkle:fullReleaseNotesLink>
-      <enclosure url="https://github.com/tixtixtixtix/weather-wallpaper/releases/download/v1.0.3/WeatherWallpaper-1.0.3.zip" length="12341853" type="application/octet-stream" sparkle:edSignature="idpFLkyW8Ug59Q4HxLb7hMlXDCd/llEYV0cC6fSxn/pqnaDLHJ17CLJJeN1OSNKWAefecAwggzKHmTPoirA9Cw=="></enclosure>
-    </item>
   </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: mt65FtcjhrECuBBSOEUgM8fkYeSH3Q5TNyzoskc9CEeH6o4RpUpKNfmlreqXj/2HN4uQtnw63KIvQktiz40bDA==
-length: 16428
+edSignature: qUq9zfobPgVFaZhvocQiyROUby2QKqgF5tB9IA6Eap6/0hWEyInc4mNXurt6zPuGyC8MdYcE8+mkxyuCRoCdCA==
+length: 16579
 -->
